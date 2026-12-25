@@ -24,14 +24,14 @@ def run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[
 
 
 class TestBloodFactoryCLI(unittest.TestCase):
-    def test_templates_json_lists_four_templates(self) -> None:
+    def test_templates_json_lists_five_templates(self) -> None:
         proc = run_cli("templates", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         names = {item["template"] for item in data}
         self.assertEqual(
             names,
-            {"policy-cage", "binary-validator", "cdylib-worker", "sidecar-cli"},
+            {"policy-cage", "binary-validator", "cdylib-worker", "sidecar-cli", "effect-sandbox"},
         )
 
     def test_init_and_verify_scaffolded_project(self) -> None:
@@ -87,6 +87,18 @@ class TestBloodFactoryCLI(unittest.TestCase):
             self.assertNotEqual(gate_proc.returncode, 0)
             payload = json.loads(gate_proc.stdout)
             self.assertTrue(any("caps:" in v for v in payload["violations"]), payload["violations"])
+
+    def test_init_and_verify_effect_sandbox_template(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bf-effect-test-") as tmp:
+            dest = Path(tmp) / "my-sandbox"
+            init_proc = run_cli("init", "effect-sandbox", "my-sandbox", "--out", str(dest))
+            self.assertEqual(init_proc.returncode, 0, init_proc.stderr)
+            self.assertIn("namespace my_sandbox", (dest / "src" / "app.blood").read_text(encoding="utf-8"))
+            verify_proc = run_cli("verify", str(dest))
+            self.assertEqual(verify_proc.returncode, 0, verify_proc.stdout + verify_proc.stderr)
+            receipt = json.loads((dest / "dist" / "build-receipt.json").read_text(encoding="utf-8"))
+            self.assertTrue(receipt["reproducible_verified"])
+            self.assertEqual(receipt["motto"], "Blood in, Blood out.")
 
     def test_init_unknown_template_fails_cleanly(self) -> None:
         proc = run_cli("init", "does-not-exist", "demo")

@@ -1,0 +1,8 @@
+Package {
+    name: "mcp_firewall"
+    version: "0.1.0"
+    src: "src"
+    entry: "mcp_firewall.main"
+    caps: [.Stdio]
+    test_caps: []
+}

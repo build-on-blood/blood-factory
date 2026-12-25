@@ -1,0 +1,8 @@
+// expect-diag: service_wiring
+namespace effect_sandbox_leak
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let _ = std.sys.Env.var("SECRET_KEY")
+    let _ = try std.sys.Fs.read_text("/etc/hostname")
+    0
+}

@@ -37,3 +37,6 @@ Turns a declarative capability spec into a compile-gated, byte-reproducible, tes
 - docs/GOOD-FIRST-ISSUES.md
 
 Evidence is labeled MEASURED (hardware, toolchain, repro command) or REPORTED (source URL). Do not commit secrets, personal paths, build caches, or compiled artifacts that .gitignore excludes.
+
+- templates/effect-sandbox/: zero-capability (caps: []) algebraic effect-handler (provide { ... }) deterministic sandbox template (5/5 Blood tests, repro verified).
+- sidecars/mcp-firewall/: caps: [.Stdio] MCP JSON-RPC 2.0 tool-call firewall sidecar (8/8 Blood tests, 2/2 service_wiring leak controls, 673/673 live stdio checks, dual-build byte-identical).
