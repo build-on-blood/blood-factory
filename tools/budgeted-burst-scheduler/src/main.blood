@@ -1,0 +1,103 @@
+namespace budgeted_burst_scheduler
+
+// budgeted-burst-scheduler: Simulate a burst mode that speeds up jobs while spending a fixed budget; when the next job would exceed the remaining budget, burst mode ends and later jobs run at base speed.
+//
+// Plain-name port of the Blood Grimoire "hysteria" spell
+// (https://github.com/blood-grimoire/hysteria), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn field_num(head: str, key: str) -> u64 {
+    let at = head.find(key) ?? head.len()
+    if at >= head.len() { return 0 }
+    let start = at + key.len()
+    let end = start
+    while end < head.len() && head.byte(end) >= 48 && head.byte(end) <= 57 {
+        end = end + 1
+    }
+    std.text.parse_u64(head[start..end]) ?? 0
+}
+
+priv fn ceil_div(a: u64, b: u64) -> u64 {
+    if a == 0 { 0 } else { (a + b - 1) / b }
+}
+
+pub fn run(input: str) -> str {
+    let lines = input.lines()
+    if lines.len() == 0 { return "BURST bad header" }
+    let head_owned = lines[0].clone()
+    let head = head_owned.trim()
+    if !head.starts_with("burst:") { return "BURST bad header" }
+    let health = field_num(head, "budget=")
+    let level: u64 = 0
+    let out = ""
+    let jobs: u64 = 0
+    let ticks_total: u64 = 0
+    let base_total: u64 = 0
+    let damage_total: u64 = 0
+    let breaks: u64 = 0
+    let broken = false
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let sp = line.find(" ") ?? line.len()
+        let name = line[0..sp].clone()
+        let cycles = if sp < line.len() { std.text.parse_u64(line[sp + 1..line.len()].trim()) ?? 0 } else { 0 }
+        if cycles == 0 {
+            i = i + 1
+            continue
+        }
+        let lvl = if broken { 0 } else { level }
+        let ticks = ceil_div(cycles, 1 + lvl)
+        let dmg = ticks * lvl
+        if dmg > health {
+            breaks = breaks + 1
+            broken = true
+            lvl = 0
+            ticks = cycles
+            dmg = 0
+            level = 0
+        }
+        health = health - dmg
+        damage_total = damage_total + dmg
+        ticks_total = ticks_total + ticks
+        base_total = base_total + cycles
+        jobs = jobs + 1
+        out.push("JOB ${name} level=${lvl} ticks=${ticks} damage=${dmg} health=${health}\n")
+        if !broken && level < 4 { level = level + 1 }
+        i = i + 1
+    }
+    let saved = base_total - ticks_total
+    "${out}BURST jobs=${jobs} ticks=${ticks_total} base_ticks=${base_total} saved=${saved} damage=${damage_total} breaks=${breaks}"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = run(input)
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+        if out.starts_with("BURST bad") { 2 } else { 0 }
+    }
+}
+
+test "burst level builds and saves ticks" {
+    let out = run("burst: budget=100\nj1 10\nj2 10\nj3 10\n")
+    // j1: L0 ticks 10 dmg 0; j2: L1 ticks 5 dmg 5; j3: L2 ticks 4 dmg 8
+    assert out.contains("JOB j2 level=1 ticks=5 damage=5 health=95")
+    assert out.contains("JOB j3 level=2 ticks=4 damage=8 health=87")
+    assert out.contains("BURST jobs=3 ticks=19 base_ticks=30 saved=11 damage=13 breaks=0")
+}
+
+test "when the budget runs out, burst mode ends and the job still runs" {
+    let out = run("burst: budget=6\nj1 10\nj2 10\nj3 10\n")
+    // j2 bleeds 5 (health 1); j3 at L2 would bleed 8 > 1: break, base speed, no damage
+    assert out.contains("JOB j3 level=0 ticks=10 damage=0 health=1")
+    assert out.contains("breaks=1")
+    assert out.contains("damage=5")
+}
+
+test "the level caps at 4" {
+    let out = run("burst: budget=100000\na 5\nb 5\nc 5\nd 5\ne 5\nf 5\n")
+    assert out.contains("JOB f level=4")
+}

@@ -1,0 +1,148 @@
+namespace damage_triage_repair
+
+// damage-triage-repair: Score each line's damage (control bytes, CR, trailing whitespace, duplicates, blank lines); keep clean lines, repair lightly damaged ones, and quarantine heavily damaged ones by line number.
+//
+// Plain-name port of the Blood Grimoire "death-strike" spell
+// (https://github.com/blood-grimoire/death-strike), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn field_num(head: str, key: str) -> u64 {
+    let at = head.find(key) ?? head.len()
+    if at >= head.len() { return 0 }
+    let start = at + key.len()
+    let end = start
+    while end < head.len() && head.byte(end) >= 48 && head.byte(end) <= 57 {
+        end = end + 1
+    }
+    std.text.parse_u64(head[start..end]) ?? 0
+}
+
+pub fn damage_of(line: str, seen: Vec<str>) -> u64 {
+    if line.len() == 0 { return 100 }
+    let dmg: u64 = 0
+    let ctrl: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if (b < 32 && b != 9) || b == 127 { ctrl = ctrl + 1 }
+        i = i + 1
+    }
+    dmg = dmg + if ctrl * 50 > 100 { 100 } else { ctrl * 50 }
+    if line.byte(line.len() - 1) == 13 { dmg = dmg + 10 }
+    let last = line.byte(line.len() - 1)
+    if last == 32 || last == 9 { dmg = dmg + 10 }
+    let j: u64 = 0
+    while j < seen.len() {
+        if seen[j] == line { return dmg + 30 }
+        j = j + 1
+    }
+    dmg
+}
+
+pub fn mend_line(line: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if (b >= 32 || b == 9) && b != 127 { bytes.push_byte(b) }
+        i = i + 1
+    }
+    let s = bytes.to_str() ?? ""
+    let b2 = s.len()
+    while b2 > 0 && (s.byte(b2 - 1) == 32 || s.byte(b2 - 1) == 9 || s.byte(b2 - 1) == 13) { b2 = b2 - 1 }
+    s[0..b2].clone()
+}
+
+// Split the body on \n at the byte level, keeping any \r: Blood's lines()
+// treats CRLF as an ending and would hide the very damage this spell scores.
+pub fn split_keep_cr(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) == 10 {
+            out.push(bytes.to_str() ?? "")
+            bytes = std.bytes.Bytes.new()
+        } else {
+            bytes.push_byte(body.byte(i))
+        }
+        i = i + 1
+    }
+    if bytes.len() > 0 {
+        out.push(bytes.to_str() ?? "")
+    }
+    out
+}
+
+pub fn triage(input: str) -> str {
+    let nl = input.find("\n") ?? input.len()
+    let head_owned = input[0..nl].clone()
+    let head = head_owned.trim()
+    if !head.starts_with("triage:") { return "TRIAGE bad header" }
+    let parsed = field_num(head, "threshold=")
+    let threshold = if parsed == 0 { 50 } else { parsed }
+    let body = if nl < input.len() { input[nl + 1..input.len()] } else { "" }
+    let lines = split_keep_cr(body)
+    let seen: Vec<str> = []
+    let out = ""
+    let report = ""
+    let clean: u64 = 0
+    let mended: u64 = 0
+    let quarantined: u64 = 0
+    let damage_total: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let dmg = damage_of(line, seen)
+        damage_total = damage_total + dmg
+        seen.push(line.clone())
+        if dmg == 0 {
+            clean = clean + 1
+            out.push(line)
+            out.push("\n")
+        } else if dmg <= threshold {
+            mended = mended + 1
+            out.push(mend_line(line))
+            out.push("\n")
+        } else {
+            quarantined = quarantined + 1
+            report.push("QUARANTINE line=${i + 1} damage=${dmg}\n")
+        }
+        i = i + 1
+    }
+    let total = clean + mended + quarantined
+    "${out}${report}TRIAGE lines=${total} clean=${clean} mended=${mended} quarantined=${quarantined} damage_total=${damage_total}"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = triage(input)
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+        if out.starts_with("TRIAGE bad") { 2 } else { 0 }
+    }
+}
+
+test "triage by damage" {
+    let out = triage("triage: threshold=50\nclean line\nwounded \n")
+    assert out.contains("clean line\nwounded\n")
+    assert out.contains("TRIAGE lines=2 clean=1 mended=1 quarantined=0 damage_total=10")
+}
+
+test "blank lines are quarantined and named" {
+    let out = triage("triage: threshold=50\nok\n\nok\n")
+    // line 2 blank = 100 (quarantined); line 3 'ok' duplicates line 1 = 30 (mended, kept)
+    assert out.contains("QUARANTINE line=2 damage=100")
+    assert out.contains("quarantined=1")
+    assert out.contains("damage_total=130")
+}
+
+test "control bytes are heavy damage, removed in the repair" {
+    let out = triage("triage: threshold=50\na\u{1}b\n")
+    assert out.contains("ab\n")
+    assert out.contains("mended=1")
+    let dead = triage("triage: threshold=50\na\u{1}\u{2}b\n")
+    assert dead.contains("QUARANTINE line=1 damage=100")
+}

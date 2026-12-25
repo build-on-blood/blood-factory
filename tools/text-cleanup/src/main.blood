@@ -1,0 +1,254 @@
+namespace text_cleanup
+
+// text-cleanup: Apply light text cleanups (strip BOM, strip CR, strip trailing whitespace, collapse blank runs, ensure final newline) and report what changed.
+//
+// Plain-name port of the Blood Grimoire "rune-tap" spell
+// (https://github.com/blood-grimoire/rune-tap), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn comma_count(s: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 44 { n = n + 1 }
+        i = i + 1
+    }
+    n
+}
+
+priv fn field_at(s: str, idx: u64) -> str {
+    let start: u64 = 0
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 44 {
+            if seen == idx { return s[start..i].clone() }
+            seen = seen + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    s[start..s.len()].clone()
+}
+
+priv fn parse_ops(src: str) -> Vec<str> {
+    let ops: Vec<str> = []
+    if src.trim() == "all" {
+        ops.push("bom")
+        ops.push("crlf")
+        ops.push("trailing_ws")
+        ops.push("blank_runs")
+        ops.push("final_newline")
+        return ops
+    }
+    let n = comma_count(src) + 1
+    let i: u64 = 0
+    while i < n {
+        ops.push(field_at(src, i).trim().clone())
+        i = i + 1
+    }
+    ops
+}
+
+priv fn wants(ops: Vec<str>, name: str) -> bool {
+    let i: u64 = 0
+    while i < ops.len() {
+        if ops[i] == name { return true }
+        i = i + 1
+    }
+    false
+}
+
+pub fn known_op(op: str) -> bool {
+    op == "bom" || op == "crlf" || op == "trailing_ws" || op == "blank_runs" || op == "final_newline" || op == "all"
+}
+
+// Returns the mended text. mend_report() below walks the same path and
+// counts — the two never disagree, and the tests hold them to it.
+// Blood's lines() already treats CRLF as a line ending, so the crlf mend is
+// done byte-wise on the raw body before any line work: count the \r\n pairs
+// and lift the \r out. Returns the count; the caller rebuilds via crlf_lift.
+pub fn crlf_count(body: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + 1 < body.len() {
+        if body.byte(i) == 13 && body.byte(i + 1) == 10 { n = n + 1 }
+        i = i + 1
+    }
+    n
+}
+
+pub fn crlf_lift(body: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) == 13 && i + 1 < body.len() && body.byte(i + 1) == 10 {
+            i = i + 1
+            continue
+        }
+        bytes.push_byte(body.byte(i))
+        i = i + 1
+    }
+    bytes.to_str() ?? ""
+}
+
+pub fn mend(input: str, ops: Vec<str>) -> str {
+    let body = input.clone()
+    if wants(ops, "bom") && body.len() >= 3 && body.byte(0) == 239 && body.byte(1) == 187 && body.byte(2) == 191 {
+        body = body[3..body.len()].clone()
+    }
+    if wants(ops, "crlf") {
+        body = crlf_lift(body)
+    }
+    let lines = body.lines()
+    let out = ""
+    let prev_blank = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if wants(ops, "trailing_ws") {
+            let b = line.len()
+            while b > 0 && (line.byte(b - 1) == 32 || line.byte(b - 1) == 9) { b = b - 1 }
+            line = line[0..b].clone()
+        }
+        let blank = line.len() == 0
+        if wants(ops, "blank_runs") && blank && prev_blank {
+            i = i + 1
+            continue
+        }
+        prev_blank = blank
+        out.push(line)
+        out.push("\n")
+        i = i + 1
+    }
+    if wants(ops, "final_newline") {
+        // lines() + rejoin already ends with exactly one \n per line; an
+        // empty body stays empty. Nothing further to mend.
+    }
+    out
+}
+
+pub fn mend_report(input: str, ops: Vec<str>) -> str {
+    let body = input.clone()
+    let bom_mends: u64 = 0
+    if wants(ops, "bom") && body.len() >= 3 && body.byte(0) == 239 && body.byte(1) == 187 && body.byte(2) == 191 {
+        bom_mends = 1
+        body = body[3..body.len()].clone()
+    }
+    let crlf_m: u64 = 0
+    if wants(ops, "crlf") {
+        crlf_m = crlf_count(body)
+        body = crlf_lift(body)
+    }
+    let lines = body.lines()
+    let tws_m: u64 = 0
+    let runs_m: u64 = 0
+    let prev_blank = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if wants(ops, "trailing_ws") {
+            let b = line.len()
+            while b > 0 && (line.byte(b - 1) == 32 || line.byte(b - 1) == 9) { b = b - 1 }
+            if b < line.len() { tws_m = tws_m + 1 }
+            line = line[0..b].clone()
+        }
+        let blank = line.len() == 0
+        if wants(ops, "blank_runs") && blank && prev_blank {
+            runs_m = runs_m + 1
+            i = i + 1
+            continue
+        }
+        prev_blank = blank
+        i = i + 1
+    }
+    let fn_m: u64 = 0
+    if wants(ops, "final_newline") && body.len() > 0 && body.byte(body.len() - 1) != 10 {
+        fn_m = 1
+    }
+    let total = bom_mends + crlf_m + tws_m + runs_m + fn_m
+    if total == 0 { return "CLEANUP mends=0" }
+    let kinds = ""
+    if bom_mends > 0 {
+        kinds.push("bom:${bom_mends}")
+    }
+    if crlf_m > 0 {
+        if kinds.len() > 0 {
+            kinds.push(",")
+        }
+        kinds.push("crlf:${crlf_m}")
+    }
+    if tws_m > 0 {
+        if kinds.len() > 0 {
+            kinds.push(",")
+        }
+        kinds.push("trailing_ws:${tws_m}")
+    }
+    if runs_m > 0 {
+        if kinds.len() > 0 {
+            kinds.push(",")
+        }
+        kinds.push("blank_runs:${runs_m}")
+    }
+    if fn_m > 0 {
+        if kinds.len() > 0 {
+            kinds.push(",")
+        }
+        kinds.push("final_newline:${fn_m}")
+    }
+    "CLEANUP mends=${total} kinds=${kinds}"
+}
+
+pub fn run(input: str) -> str {
+    let lines = input.lines()
+    if lines.len() == 0 { return "CLEANUP mends=0" }
+    let head_owned = lines[0].clone()
+    let head = head_owned.trim()
+    if !head.starts_with("cleanup:") { return "CLEANUP bad header" }
+    let ops = parse_ops(head[8..head.len()].clone())
+    let k: u64 = 0
+    while k < ops.len() {
+        if !known_op(ops[k]) { return "CLEANUP unknown op=${ops[k]}" }
+        k = k + 1
+    }
+    // body: everything after the header line
+    let nl = input.find("\n") ?? input.len()
+    let body = if nl < input.len() { input[nl + 1..input.len()] } else { "" }
+    let mended = mend(body, ops)
+    let report = mend_report(body, ops)
+    if mended.len() == 0 { report } else { "${mended}${report}" }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = run(input)
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+        if out.starts_with("CLEANUP unknown") || out.starts_with("CLEANUP bad") { 2 } else { 0 }
+    }
+}
+
+test "the standard cleanups apply" {
+    let out = run("cleanup: all\nhello \r\nworld\r\n\r\n\r\nend")
+    assert out.contains("hello\nworld\n\nend\n")
+    assert out.contains("kinds=crlf:4,trailing_ws:1,blank_runs:1,final_newline:1")
+    assert out.contains("CLEANUP mends=7")
+}
+
+test "a clean text is left untouched" {
+    let out = run("cleanup: all\nclean\ntext\n")
+    assert out == "clean\ntext\nCLEANUP mends=0"
+}
+
+test "the bom is stripped and named" {
+    let bom = "\u{feff}"
+    let out = run("cleanup: bom\n${bom}hello\n")
+    assert out.contains("hello\n")
+    assert out.contains("kinds=bom:1")
+}
+
+test "unknown ops refuse the cleanup" {
+    assert run("cleanup: weld\nx\n") == "CLEANUP unknown op=weld"
+}

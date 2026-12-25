@@ -1,0 +1,200 @@
+namespace capability_report
+
+// capability-report: Scan Blood source text and report which std.sys services it names, a capability class (pure, stdio, io, open), a digest of that list, and flags for network combined with filesystem or environment.
+//
+// Plain-name port of the Blood Grimoire "blood-presence" spell
+// (https://github.com/blood-grimoire/blood-presence), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+pub const FOLD_BASIS: u64 = 14695981039346656037
+pub const FOLD_PRIME: u64 = 1099511628211
+
+@overflow(wrap)
+pub fn fnv1a64(s: str) -> u64 {
+    let h = FOLD_BASIS
+    let i: u64 = 0
+    while i < s.len() {
+        h = (h ^ s.byte(i).to_u64()) * FOLD_PRIME
+        i = i + 1
+    }
+    h
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn cmp_str(a: str, b: str) -> i64 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i).to_i64() - b.byte(i).to_i64()
+        }
+        i = i + 1
+    }
+    a.len().to_i64() - b.len().to_i64()
+}
+
+pub fn scan_services(src: str) -> Vec<str> {
+    // Byte-wise scan: source text may hold multi-byte characters in comments,
+    // and Blood string slices must land on character boundaries. Service names
+    // are pure ASCII, so bytes are the honest level to work at.
+    let needle: Vec<u8> = [115, 116, 100, 46, 115, 121, 115, 46]
+    // The stance is the program body: scan stops at the first test block —
+    // tests are the sparring ring (they name forbidden shapes as fixtures),
+    // not the stance the program stands in.
+    let limit = src.len()
+    let ti: u64 = 0
+    while ti + 5 < src.len() {
+        if src.byte(ti) == 10 && src.byte(ti + 1) == 116 && src.byte(ti + 2) == 101 && src.byte(ti + 3) == 115 && src.byte(ti + 4) == 116 && src.byte(ti + 5) == 32 {
+            limit = ti
+            break
+        }
+        ti = ti + 1
+    }
+    let found: Vec<str> = []
+    let i: u64 = 0
+    while i + needle.len() <= limit {
+        let hit = true
+        let k: u64 = 0
+        while k < needle.len() {
+            if src.byte(i + k) != needle[k] { hit = false }
+            k = k + 1
+        }
+        if hit {
+            let start = i + needle.len()
+            let end = start
+            while end < limit && is_name_byte(src.byte(end)) {
+                end = end + 1
+            }
+            if end > start {
+                let bytes = std.bytes.Bytes.new()
+                let m = start
+                while m < end {
+                    bytes.push_byte(src.byte(m))
+                    m = m + 1
+                }
+                let name = bytes.to_str() ?? ""
+                // IoError rides in `fails {}` clauses; it is the error type, not a service.
+                if name == "IoError" {
+                    i = start
+                    continue
+                }
+                let seen = false
+                let j: u64 = 0
+                while j < found.len() {
+                    if found[j] == name { seen = true }
+                    j = j + 1
+                }
+                if !seen { found.push(name) }
+            }
+            i = start
+        } else {
+            i = i + 1
+        }
+    }
+    // sort byte-wise (insertion)
+    let a: u64 = 1
+    while a < found.len() {
+        let key = found[a].clone()
+        let b = a
+        while b > 0 && cmp_str(found[b - 1], key) > 0 {
+            found[b] = found[b - 1].clone()
+            b = b - 1
+        }
+        found[b] = key
+        a = a + 1
+    }
+    found
+}
+
+priv fn has(services: Vec<str>, name: str) -> bool {
+    let i: u64 = 0
+    while i < services.len() {
+        if services[i] == name { return true }
+        i = i + 1
+    }
+    false
+}
+
+pub fn capability_report(src: str) -> str {
+    let services = scan_services(src)
+    let csv = ""
+    let i: u64 = 0
+    while i < services.len() {
+        if i > 0 { csv.push(",") }
+        csv.push(services[i])
+        i = i + 1
+    }
+    let net = has(services, "Net")
+    let quiet: u64 = 0
+    let qi: u64 = 0
+    while qi < services.len() {
+        if services[qi] == "Stdio" || services[qi] == "Host" { quiet = quiet + 1 }
+        qi = qi + 1
+    }
+    let class = if services.len() == 0 {
+        "pure"
+    } else if net {
+        "open"
+    } else if quiet == services.len() {
+        "stdio"
+    } else {
+        "io"
+    }
+    let digest = fnv1a64(csv)
+    let flags = ""
+    if net && has(services, "Fs") {
+        flags.push("net_with_fs")
+    }
+    if net && has(services, "Env") {
+        if flags.len() > 0 { flags.push(",") }
+        flags.push("net_with_env")
+    }
+    let shown = if csv.len() == 0 { "none" } else { csv }
+    let stance = if flags.len() == 0 { "STANCE clean" } else { "STANCE flagged ${flags}" }
+    "CAPABILITIES services=${shown} class=${class} digest=${digest}\n${stance}"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let src = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = capability_report(src)
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+        if out.contains("flagged") { 1 } else { 0 }
+    }
+}
+
+test "a kernel reports pure" {
+    let out = capability_report("pub fn fold(acc: u64) -> u64 { acc }")
+    assert out.contains("services=none")
+    assert out.contains("class=pure")
+    assert out.contains("STANCE clean")
+}
+
+test "a stdio program reads as stdio" {
+    let src = "pub fn main() { provide { std.sys.Host } { std.sys.Stdio.write_out(\"x\") } }"
+    let out = capability_report(src)
+    assert out.contains("services=Host,Stdio")
+    assert out.contains("class=stdio")
+}
+
+test "network combined with filesystem or environment is flagged by name" {
+    let a = capability_report("needs { std.sys.Net, std.sys.Fs }")
+    assert a.contains("class=open")
+    assert a.contains("STANCE flagged net_with_fs")
+    let b = capability_report("needs { std.sys.Net, std.sys.Env, std.sys.Fs }")
+    assert b.contains("flagged net_with_fs,net_with_env")
+}
+
+test "same capability list, same digest; a change moves it" {
+    let a = capability_report("x std.sys.Stdio y std.sys.Stdio z")
+    let b = capability_report("std.sys.Stdio")
+    assert a == b
+    let c = capability_report("std.sys.Stdio std.sys.Fs")
+    assert c != a
+    assert c.contains("class=io")
+}

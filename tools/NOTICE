@@ -1,0 +1,49 @@
+NOTICE
+
+The tools in this directory are plain-name ports of programs from the Blood Grimoire
+organization (https://github.com/blood-grimoire), adapted with permission.
+Blood Grimoire is the upstream author. Each upstream repository declares
+"license": "MIT" in its blood-resource.json. Only blood-grimoire/mark-of-blood
+contains a LICENSE file, which is the MIT License, "Copyright (c) 2026 Blood Grimoire".
+The other upstream spell repositories contain no LICENSE file.
+
+MIT License text (as shipped by blood-grimoire/mark-of-blood):
+
+Copyright (c) 2026 Blood Grimoire
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Upstream sources and commits used for the port:
+
+| Plain name | Upstream repository | Upstream commit |
+| --- | --- | --- |
+| provenance-stamp | https://github.com/blood-grimoire/mark-of-blood | 8bd86b5 |
+| secret-scanner | https://github.com/blood-grimoire/scent-of-blood | b3d4992 |
+| registry-row-validator | https://github.com/blood-grimoire/bloodworms | 455a140 |
+| stream-stats | https://github.com/blood-grimoire/blood-strike | a177ddd |
+| paired-stream-diff | https://github.com/blood-grimoire/heart-strike | cd814d9 |
+| format-converter | https://github.com/blood-grimoire/blood-tap | 95689a2 |
+| surge-rate-limiter | https://github.com/blood-grimoire/vampiric-blood | 5e67f77 |
+| batch-line-transform | https://github.com/blood-grimoire/blood-boil | 9525dd2 |
+| capability-report | https://github.com/blood-grimoire/blood-presence | e7bef3d |
+| reference-stream-stats | https://github.com/blood-grimoire/dancing-rune-weapon | ec2facb |
+| text-cleanup | https://github.com/blood-grimoire/rune-tap | 0992c44 |
+| damage-triage-repair | https://github.com/blood-grimoire/death-strike | fce518b |
+| budgeted-burst-scheduler | https://github.com/blood-grimoire/hysteria | f6a285b |
+| degraded-mode-guard | https://github.com/blood-grimoire/will-of-the-necropolis | 9e571c9 |

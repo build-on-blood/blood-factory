@@ -1,0 +1,121 @@
+namespace surge_rate_limiter
+
+// surge-rate-limiter: Simulate a token-bucket rate limiter with a time-boxed surge window; capacity borrowed during the surge becomes debt that later refills repay first.
+//
+// Plain-name port of the Blood Grimoire "vampiric-blood" spell
+// (https://github.com/blood-grimoire/vampiric-blood), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn field_num(head: str, key: str) -> u64 {
+    let at = head.find(key) ?? head.len()
+    if at >= head.len() { return 0 }
+    let start = at + key.len()
+    let end = start
+    while end < head.len() && head.byte(end) >= 48 && head.byte(end) <= 57 {
+        end = end + 1
+    }
+    std.text.parse_u64(head[start..end]) ?? 0
+}
+
+pub fn simulate(input: str) -> str {
+    let lines = input.lines()
+    if lines.len() == 0 { return "TOTAL granted=0 denied=0 peak_debt=0" }
+    let head = lines[0]
+    let capacity = field_num(head, "capacity=")
+    let refill = field_num(head, "refill=")
+    let surge_cap = field_num(head, "surge_cap=")
+    let surge_window = field_num(head, "surge_window=")
+
+    let tokens = capacity
+    let debt: u64 = 0
+    let peak_debt: u64 = 0
+    let surge_until: u64 = 0
+    let last_tick: u64 = 0
+    let granted: u64 = 0
+    let denied: u64 = 0
+    let out = ""
+
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 {
+            let parts = line.split(" ")
+            if parts.len() >= 2 {
+                let tick = std.text.parse_u64(parts[0]) ?? last_tick
+                // time passes: refill first repays debt, the rest fills the bucket
+                let elapsed = if tick > last_tick { tick - last_tick } else { 0 }
+                last_tick = tick
+                let gain = refill * elapsed
+                let repay = if gain < debt { gain } else { debt }
+                debt = debt - repay
+                let rest = gain - repay
+                tokens = tokens + rest
+                if tokens > capacity { tokens = capacity }
+
+                if parts[1] == "surge" {
+                    surge_until = tick + surge_window
+                    out.push("SURGE tick=${tick} until=${surge_until}\n")
+                } else if parts[1] == "req" && parts.len() >= 3 {
+                    let cost = std.text.parse_u64(parts[2]) ?? 0
+                    if tokens >= cost {
+                        tokens = tokens - cost
+                        granted = granted + 1
+                        out.push("GRANT tick=${tick} cost=${cost} source=bucket tokens=${tokens} debt=${debt}\n")
+                    } else if tick < surge_until && debt + (cost - tokens) <= surge_cap {
+                        let borrowed = cost - tokens
+                        debt = debt + borrowed
+                        if debt > peak_debt { peak_debt = debt }
+                        tokens = 0
+                        granted = granted + 1
+                        out.push("GRANT tick=${tick} cost=${cost} source=surge tokens=${tokens} debt=${debt}\n")
+                    } else {
+                        denied = denied + 1
+                        out.push("DENY tick=${tick} cost=${cost} tokens=${tokens} debt=${debt}\n")
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    out.push("TOTAL granted=${granted} denied=${denied} peak_debt=${peak_debt}")
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        std.sys.Stdio.write_out(simulate(input))?
+        std.sys.Stdio.write_out("\n")?
+        0
+    }
+}
+
+test "the bucket serves, then refuses" {
+    let out = simulate("limiter capacity=5 refill=0 surge_cap=4 surge_window=10\n0 req 3\n0 req 3\n")
+    assert out.contains("GRANT tick=0 cost=3 source=bucket tokens=2 debt=0")
+    assert out.contains("DENY tick=0 cost=3 tokens=2 debt=0")
+    assert out.contains("TOTAL granted=1 denied=1 peak_debt=0")
+}
+
+test "the surge grants beyond the bucket and records debt" {
+    let out = simulate("limiter capacity=5 refill=0 surge_cap=4 surge_window=10\n0 surge\n0 req 3\n0 req 4\n0 req 3\n")
+    assert out.contains("SURGE tick=0 until=10")
+    assert out.contains("GRANT tick=0 cost=4 source=surge tokens=0 debt=2")
+    assert out.contains("DENY tick=0 cost=3 tokens=0 debt=2")
+    assert out.contains("peak_debt=2")
+}
+
+test "the window ends on schedule whether the load does or not" {
+    let out = simulate("limiter capacity=1 refill=0 surge_cap=10 surge_window=5\n0 surge\n9 req 3\n")
+    assert out.contains("DENY tick=9 cost=3 tokens=1 debt=0")
+}
+
+test "refill repays debt before the bucket fills" {
+    let out = simulate("limiter capacity=5 refill=1 surge_cap=6 surge_window=20\n0 surge\n0 req 8\n3 req 2\n6 req 2\n")
+    // t0: bucket 5 + borrow 3 (debt 3). t3: refill 3 repays debt to 0, bucket still 0 -> borrow 2 (debt 2).
+    assert out.contains("GRANT tick=3 cost=2 source=surge tokens=0 debt=2")
+    // t6: refill 3 repays 2, 1 fills bucket -> req 2 borrows 1 more (debt 1).
+    assert out.contains("GRANT tick=6 cost=2 source=surge tokens=0 debt=1")
+    assert out.contains("TOTAL granted=3 denied=0 peak_debt=3")
+}

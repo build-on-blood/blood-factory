@@ -1,0 +1,7 @@
+Package {
+    name: "budgeted_burst_scheduler"
+    version: "0.1.0"
+    src: "src"
+    entry: "budgeted_burst_scheduler.main"
+    caps: [.Stdio]
+}

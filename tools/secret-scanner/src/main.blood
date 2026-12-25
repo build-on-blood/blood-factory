@@ -1,0 +1,201 @@
+namespace secret_scanner
+
+// secret-scanner: Scan text piped on stdin for 7 kinds of secret-shaped strings and report only line, kind, and column, never the matched text.
+//
+// Plain-name port of the Blood Grimoire "scent-of-blood" spell
+// (https://github.com/blood-grimoire/scent-of-blood), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn is_key_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+}
+
+priv fn is_jwt_char(b: u8) -> bool {
+    is_key_char(b) || b == 46
+}
+
+priv fn is_upper_key_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+}
+
+priv fn run_len(s: str, from: u64, jwt: bool) -> u64 {
+    let n: u64 = 0
+    while from + n < s.len() {
+        let b = s.byte(from + n)
+        let ok = if jwt { is_jwt_char(b) } else { is_key_char(b) }
+        if !ok { return n }
+        n = n + 1
+    }
+    n
+}
+
+// First occurrence of needle, or s.len() when absent.
+priv fn find_or_end(s: str, needle: str) -> u64 {
+    s.find(needle) ?? s.len()
+}
+
+// Case-insensitive search; needle must be lowercase ASCII. Returns col or s.len().
+priv fn find_ci(s: str, needle: str) -> u64 {
+    if needle.len() == 0 || needle.len() > s.len() { return s.len() }
+    let last = s.len() - needle.len()
+    let i: u64 = 0
+    while i <= last {
+        let j: u64 = 0
+        let ok = true
+        while j < needle.len() {
+            let b = s.byte(i + j)
+            let folded = if b >= 65 && b <= 90 { b + 32 } else { b }
+            if folded != needle.byte(j) { ok = false }
+            j = j + 1
+        }
+        if ok { return i }
+        i = i + 1
+    }
+    s.len()
+}
+
+priv fn any_prefix(s: str, prefixes: Vec<str>) -> u64 {
+    let best = s.len()
+    let i: u64 = 0
+    while i < prefixes.len() {
+        let at = find_or_end(s, prefixes[i])
+        if at < best { best = at }
+        i = i + 1
+    }
+    best
+}
+
+pub fn scan_line(line: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    // github_token
+    let gh = any_prefix(line, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"])
+    if gh < line.len() { hits.push("github_token@${gh}") }
+    // aws_access_key: AKIA + 16 more upper/digit chars
+    let ak = find_or_end(line, "AKIA")
+    if ak < line.len() {
+        let n: u64 = 0
+        while ak + n < line.len() && is_upper_key_char(line.byte(ak + n)) { n = n + 1 }
+        if n >= 20 { hits.push("aws_access_key@${ak}") }
+    }
+    // private_key
+    let pk = find_or_end(line, "-----BEGIN")
+    if pk < line.len() && find_or_end(line, "PRIVATE KEY-----") < line.len() {
+        hits.push("private_key@${pk}")
+    }
+    // slack_token
+    let sl = any_prefix(line, ["xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-"])
+    if sl < line.len() { hits.push("slack_token@${sl}") }
+    // api_key_sk: sk- + >= 20 key chars
+    let sk = find_or_end(line, "sk-")
+    if sk < line.len() && run_len(line, sk + 3, false) >= 20 { hits.push("api_key_sk@${sk}") }
+    // jwt: eyJ + >= 30 jwt chars including a dot
+    let jw = find_or_end(line, "eyJ")
+    if jw < line.len() {
+        let n = run_len(line, jw, true)
+        if n >= 30 {
+            let has_dot = false
+            let k: u64 = 0
+            while k < n {
+                if line.byte(jw + k) == 46 { has_dot = true }
+                k = k + 1
+            }
+            if has_dot { hits.push("jwt@${jw}") }
+        }
+    }
+    // credential_assignment: keyword, then = or :, then a value of >= 8 chars
+    let keywords: Vec<str> = ["password", "passwd", "api_key", "apikey", "secret", "token"]
+    let ki: u64 = 0
+    let assigned = false
+    let acol: u64 = 0
+    while ki < keywords.len() && !assigned {
+        let at = find_ci(line, keywords[ki])
+        if at < line.len() {
+            let p = at + keywords[ki].len()
+            while p < line.len() && line.byte(p) == 32 { p = p + 1 }
+            if p < line.len() && (line.byte(p) == 61 || line.byte(p) == 58) {
+                p = p + 1
+                while p < line.len() && (line.byte(p) == 32 || line.byte(p) == 34 || line.byte(p) == 39) { p = p + 1 }
+                let v: u64 = 0
+                while p + v < line.len() && line.byte(p + v) != 32 { v = v + 1 }
+                if v >= 8 { assigned = true; acol = at }
+            }
+        }
+        ki = ki + 1
+    }
+    if assigned { hits.push("credential_assignment@${acol}") }
+    hits
+}
+
+pub fn scan_text(input: str) -> str {
+    let lines = input.lines()
+    let report = ""
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let hits = scan_line(lines[i])
+        let j: u64 = 0
+        while j < hits.len() {
+            let hit = hits[j]
+            let at = hit.find("@") ?? hit.len()
+            let kind = hit[0..at]
+            let col = hit[at + 1..hit.len()]
+            report.push("FINDING line=${i + 1} kind=${kind} col=${col}\n")
+            count = count + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if count == 0 { "CLEAN\n" } else {
+        report.push("FINDINGS ${count}\n")
+        report
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let report = scan_text(input)
+        std.sys.Stdio.write_out(report)?
+        if report == "CLEAN\n" { 0 } else { 1 }
+    }
+}
+
+test "clean text has no findings" {
+    assert scan_text("hello world\nnothing to see here\n") == "CLEAN\n"
+    assert scan_text("") == "CLEAN\n"
+}
+
+test "github token is reported, never echoed" {
+    let sample = "config: gh"
+    sample.push("p_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n")
+    let r = scan_text(sample)
+    assert r.contains("kind=github_token col=8")
+    assert !r.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    assert r.contains("FINDINGS 1")
+}
+
+test "private key header and aws key are reported" {
+    let sample = "-----BEGIN RSA PRI"
+    sample.push("VATE KEY-----\nkey = AK")
+    sample.push("IAIOSFODNN7EXAMPLE\n")
+    let r = scan_text(sample)
+    assert r.contains("kind=private_key col=0")
+    assert r.contains("kind=aws_access_key col=6")
+    assert r.contains("FINDINGS 2")
+}
+
+test "assignment with a real value is reported; a short one is not" {
+    let r = scan_text("password = hunter2hunter2\ntoken = abc\n")
+    assert r.contains("kind=credential_assignment col=0")
+    assert r.contains("FINDINGS 1")
+}
+
+test "sk keys and jwts are reported" {
+    let sample = "s"
+    sample.push("k-abcdefghijklmnopqrstuvwxyz0123456789\neyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payloadpart0123456789\n")
+    let r = scan_text(sample)
+    assert r.contains("kind=api_key_sk col=0")
+    assert r.contains("kind=jwt col=0")
+    assert r.contains("FINDINGS 2")
+}

@@ -89,3 +89,7 @@ CLI unit tests (`python3 -m unittest discover -s tests -v`): **5/5 PASS** (`4.18
 - Upstream language & compiler: [anomalyco/blood](https://github.com/anomalyco/blood)
 - Repository: `https://github.com/build-on-blood/blood-factory`
 - License: [MIT](LICENSE) — Copyright (c) 2026 Build on Blood (BoB) Contributors
+
+## Plain-named tools
+
+[tools/](tools/) holds fourteen small Blood command-line tools ported from the Blood Grimoire organization and renamed with plain names, plus two pure `caps: []` C ABI library packages. See [tools/README.md](tools/README.md) for the name mapping and [tools/RECEIPTS.md](tools/RECEIPTS.md) for measured results. Verify them with `python3 tools/verify_tools.py`.

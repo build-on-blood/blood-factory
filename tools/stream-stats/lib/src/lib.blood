@@ -1,0 +1,95 @@
+namespace stream_stats
+
+// stream-stats: Summarize a stream of integers in one pass (count, sum, min, max, mean, FNV-style fold checksum); the fold and mix functions are also exported over the C ABI.
+//
+// Plain-name port of the Blood Grimoire "blood-strike" spell
+// (https://github.com/blood-grimoire/blood-strike), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+pub const FOLD_BASIS: u64 = 14695981039346656037
+pub const FOLD_PRIME: u64 = 1099511628211
+
+// The kernel proper: plain helpers everything in Blood calls. (Blood's rule:
+// an @export function may only be invoked from main, a test, or the library
+// root — so the exports below are thin shells over these.)
+@overflow(wrap)
+pub fn fold64(acc: u64, x: u64) -> u64 {
+    (acc ^ x) * FOLD_PRIME
+}
+
+@overflow(wrap)
+pub fn mix64(x: u64) -> u64 {
+    let z = x
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+// C ABI shells: the same strike, for other languages.
+@export("stream_stats_fold")
+pub fn stream_stats_fold(acc: u64, x: u64) -> u64 {
+    fold64(acc, x)
+}
+
+@export("stream_stats_mix")
+pub fn stream_stats_mix(x: u64) -> u64 {
+    mix64(x)
+}
+
+@overflow(wrap)
+pub fn add_wrap(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+// One pass over a stream of integers (one per line): count, sum (wrapping),
+// min, max, and the fold checksum over every value struck.
+pub fn summarize_stream(input: str) -> str {
+    let lines = input.lines()
+    let count: u64 = 0
+    let sum: i64 = 0
+    let lo: i64 = std.i64.MAX
+    let hi: i64 = std.i64.MIN
+    let acc = FOLD_BASIS
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 {
+            let v = std.text.parse_i64(line) ?? 0
+            count = count + 1
+            sum = add_wrap(sum, v)
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+            acc = fold64(acc, v.to_u64())
+        }
+        i = i + 1
+    }
+    if count == 0 { return "STATS count=0" }
+    let mean = sum / count.to_i64()
+    "STATS count=${count} sum=${sum} min=${lo} max=${hi} mean=${mean} checksum=${acc}"
+}
+test "the fold matches known vectors" {
+    assert fold64(FOLD_BASIS, 97) == 12638187200555641996
+    assert fold64(fold64(FOLD_BASIS, 97), 98) == 620445648566982762
+    assert fold64(0, 0) == 0
+    assert stream_stats_fold(FOLD_BASIS, 97) == 12638187200555641996
+}
+
+test "the mix spreads" {
+    assert mix64(0) == 0
+    assert mix64(1) == 6238072747940578789
+    assert mix64(42) == 12058926934050108962
+    assert mix64(1) != mix64(2)
+    assert stream_stats_mix(42) == 12058926934050108962
+}
+
+test "one pass summarizes the whole stream" {
+    let out = summarize_stream("5\n-3\n10\n")
+    assert out.contains("count=3")
+    assert out.contains("sum=12")
+    assert out.contains("min=-3")
+    assert out.contains("max=10")
+    assert out.contains("mean=4")
+    assert summarize_stream("") == "STATS count=0"
+    assert summarize_stream("\n\n") == "STATS count=0"
+}

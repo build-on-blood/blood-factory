@@ -1,0 +1,8 @@
+Package {
+    name: "paired_stream_diff"
+    version: "0.1.0"
+    src: "src"
+    entry: "paired_stream_diff.main"
+    caps: [.Stdio]
+    ffi: Ffi { symbols: ["paired_diff_score", "paired_abs_gap"] }
+}

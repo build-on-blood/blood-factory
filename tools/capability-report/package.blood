@@ -1,0 +1,7 @@
+Package {
+    name: "capability_report"
+    version: "0.1.0"
+    src: "src"
+    entry: "capability_report.main"
+    caps: [.Stdio]
+}
