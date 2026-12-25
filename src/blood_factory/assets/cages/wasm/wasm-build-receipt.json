@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "tool": "sdk/node/build_wasm.py",
+  "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "blood_compiler_sha256": "00ef5d447d5caaf6ee633e00cf645aeb4904c7fd9f0e381145721d99067bfc88",
+  "target": "wasm32-unknown-unknown",
+  "build_flags": "--target wasm32-unknown-unknown --release --opt s --emit cdylib",
+  "node_version": "v24.24.0",
+  "host": "Linux x86_64",
+  "modules": {
+    "json-depth-guard": {
+      "file": "json_depth_guard.wasm",
+      "size_bytes": 7314,
+      "sha256": "016eb78fe225d6331ac69db8e87d9dc7767665ad64daa58dcfc345adc8a0919a",
+      "build2_sha256": "016eb78fe225d6331ac69db8e87d9dc7767665ad64daa58dcfc345adc8a0919a",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    },
+    "spend-cap-guard": {
+      "file": "spend_cap_guard.wasm",
+      "size_bytes": 3251,
+      "sha256": "f85c56d6660c8d54584ab0ad8d41c6ed6dc53a59cb676eb5e3185ba74ce4e8ec",
+      "build2_sha256": "f85c56d6660c8d54584ab0ad8d41c6ed6dc53a59cb676eb5e3185ba74ce4e8ec",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    },
+    "secret-token-scanner": {
+      "file": "secret_token_scanner.wasm",
+      "size_bytes": 4460,
+      "sha256": "68aba82a1414c2fa6aa04160baeef8fe88022235c1b0bf41f24e928c0d000f24",
+      "build2_sha256": "68aba82a1414c2fa6aa04160baeef8fe88022235c1b0bf41f24e928c0d000f24",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    },
+    "rate-window-guard": {
+      "file": "rate_window_guard.wasm",
+      "size_bytes": 5114,
+      "sha256": "26148a0a9e9d2b9eacd456e3fcb1a12e37871cc6bac4e395935c3a883f153c8f",
+      "build2_sha256": "26148a0a9e9d2b9eacd456e3fcb1a12e37871cc6bac4e395935c3a883f153c8f",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    },
+    "tool-call-guard": {
+      "file": "tool_call_guard.wasm",
+      "size_bytes": 8949,
+      "sha256": "1c940e031cb5010e1d329971cb3ae4dea2a5a8af2949667b881aede0bb5121cd",
+      "build2_sha256": "1c940e031cb5010e1d329971cb3ae4dea2a5a8af2949667b881aede0bb5121cd",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    },
+    "prompt-guard": {
+      "file": "prompt_guard.wasm",
+      "size_bytes": 7633,
+      "sha256": "64605e0c8b7104d413e059611d4f5525788669471d96f98141261d50ec65a242",
+      "build2_sha256": "64605e0c8b7104d413e059611d4f5525788669471d96f98141261d50ec65a242",
+      "dual_build_byte_identical": true,
+      "wasm_imports": 0
+    }
+  },
+  "evidence": "MEASURED"
+}

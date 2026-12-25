@@ -12,6 +12,16 @@ from .build import BuildError, run_build
 from .gate import run_gate
 from .spec import SpecError
 from .templates import init_project, list_templates
+from .install_blood import (
+    KNOWN_CAGES,
+    VALID_TEMPLATES,
+    attach as ib_attach,
+    detect_repo as ib_detect,
+    install_skills as ib_install_skills,
+    scaffold_conversion as ib_scaffold,
+    scan_hot_paths as ib_scan,
+    verify_lock as ib_verify_lock,
+)
 from .toolchain import ToolchainError, resolve_blood_bin
 
 
@@ -154,6 +164,75 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_detect(args: argparse.Namespace) -> int:
+    res = ib_detect(Path(args.target_dir))
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"[detect] {res['target_dir']} -> runtimes={res['runtimes']} recommended_mode={res['recommended_mode']}")
+    return 0
+
+
+def cmd_attach(args: argparse.Namespace) -> int:
+    res = ib_attach(
+        Path(args.target_dir),
+        mode=args.mode,
+        cages=args.cages,
+        prebuilt_dir=Path(args.prebuilt_dir) if args.prebuilt_dir else None,
+        cages_source=Path(args.cages_source) if args.cages_source else None,
+        no_build=args.no_build,
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"[attach] {res['target_dir']} mode={res['mode']} files={res['file_count']} lock={res['lock_file']}")
+    return 0
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    if args.scaffold:
+        if not args.template:
+            raise ValueError("--template is required when using --scaffold")
+        res = ib_scaffold(Path(args.target_dir), name=args.scaffold, template=args.template, lang=args.lang, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(res, indent=2))
+            return 0
+        print(f"[convert --scaffold] {res['module_dir']} template={res['template']} diff_test={res['diff_test']}")
+        return 0
+    res = ib_scan(Path(args.target_dir))
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"[convert --scan-only] {res['target_dir']} files={res['files_scanned']} candidates={res['candidate_count']}")
+    return 0
+
+
+def cmd_install_skills(args: argparse.Namespace) -> int:
+    res = ib_install_skills(
+        Path(args.target_dir),
+        targets=args.targets,
+        skills_source=Path(args.skills_source) if args.skills_source else None,
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"[install-skills] {res['target_dir']} targets={','.join(res['targets'])} skills={len(res['skills'])}")
+    return 0
+
+
+def cmd_verify_lock(args: argparse.Namespace) -> int:
+    res = ib_verify_lock(Path(args.target_dir))
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"[verify-lock] {res['target_dir']} -> {'PASS' if res['ok'] else 'FAIL'} (checked={res['checked']})")
+        for f in res.get("failures", []):
+            print(f"  - {f}")
+    return 0 if res["ok"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="blood-factory",
@@ -187,6 +266,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("project_dir", help="Path to the Blood project.")
     p_verify.set_defaults(func=cmd_verify)
 
+    p_det = sub.add_parser("detect", help="Auto-detect target repo runtimes and recommended Blood mode.")
+    p_det.add_argument("target_dir")
+    p_det.add_argument("--json", action="store_true")
+    p_det.add_argument("--dry-run", action="store_true")
+    p_det.set_defaults(func=cmd_detect)
+
+    p_att = sub.add_parser("attach", help="Attach Blood cages (Wasm/native) or mcp-firewall sidecar.")
+    p_att.add_argument("target_dir")
+    p_att.add_argument("--mode", choices=("auto", "wasm", "native", "mcp-firewall"), default="auto")
+    p_att.add_argument("--cages", default="all", help=f"all or subset of: {', '.join(KNOWN_CAGES)}")
+    p_att.add_argument("--prebuilt-dir")
+    p_att.add_argument("--cages-source")
+    p_att.add_argument("--no-build", action="store_true")
+    p_att.add_argument("--json", action="store_true")
+    p_att.add_argument("--dry-run", action="store_true")
+    p_att.set_defaults(func=cmd_attach)
+
+    p_conv = sub.add_parser("convert", help="Scan for hot-path candidates or scaffold a Blood module + diff test.")
+    p_conv.add_argument("target_dir")
+    p_conv.add_argument("--scan-only", action="store_true")
+    p_conv.add_argument("--scaffold")
+    p_conv.add_argument("--template", choices=VALID_TEMPLATES)
+    p_conv.add_argument("--lang", choices=("python", "node"))
+    p_conv.add_argument("--json", action="store_true")
+    p_conv.add_argument("--dry-run", action="store_true")
+    p_conv.set_defaults(func=cmd_convert)
+
+    p_sk = sub.add_parser("install-skills", help="Install neutral blood-skills into agent directories and AGENTS.md.")
+    p_sk.add_argument("target_dir")
+    p_sk.add_argument("--targets", default="cursor,claude,codex,agents-md")
+    p_sk.add_argument("--skills-source")
+    p_sk.add_argument("--json", action="store_true")
+    p_sk.add_argument("--dry-run", action="store_true")
+    p_sk.set_defaults(func=cmd_install_skills)
+
+    p_vl = sub.add_parser("verify-lock", help="Verify blood.lock.json SHA256 hashes and 0-import Wasm attestation.")
+    p_vl.add_argument("target_dir")
+    p_vl.add_argument("--json", action="store_true")
+    p_vl.add_argument("--dry-run", action="store_true")
+    p_vl.set_defaults(func=cmd_verify_lock)
+
     return parser
 
 
@@ -195,6 +315,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (SpecError, ToolchainError, BuildError, ValueError) as exc:
+    except (SpecError, ToolchainError, BuildError, ValueError, FileNotFoundError, RuntimeError) as exc:
         print(f"blood-factory error: {exc}", file=sys.stderr)
         return 1

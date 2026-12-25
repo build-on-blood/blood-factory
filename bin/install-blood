@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Executable entry point for the install-blood CLI."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from blood_factory import MOTTO, __version__  # noqa: E402
+from blood_factory.install_blood import (  # noqa: E402
+    KNOWN_CAGES,
+    VALID_TEMPLATES,
+    attach,
+    detect_repo,
+    install_skills,
+    scaffold_conversion,
+    scan_hot_paths,
+    verify_lock,
+)
+
+
+def _emit(data: dict, as_json: bool, lines: list[str]) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2))
+    else:
+        for ln in lines:
+            print(ln)
+
+
+def cmd_detect(args: argparse.Namespace) -> int:
+    res = detect_repo(Path(args.target_dir))
+    _emit(res, args.json, [
+        f"[detect] {res['target_dir']}",
+        f"  runtimes:         {', '.join(res['runtimes']) or 'none'}",
+        f"  recommended_mode: {res['recommended_mode']}",
+    ])
+    return 0
+
+
+def cmd_attach(args: argparse.Namespace) -> int:
+    res = attach(
+        Path(args.target_dir),
+        mode=args.mode,
+        cages=args.cages,
+        prebuilt_dir=Path(args.prebuilt_dir) if args.prebuilt_dir else None,
+        cages_source=Path(args.cages_source) if args.cages_source else None,
+        no_build=args.no_build,
+        dry_run=args.dry_run,
+    )
+    prefix = "[attach --dry-run]" if args.dry_run else "[attach]"
+    _emit(res, args.json, [
+        f"{prefix} {res['target_dir']}",
+        f"  mode:      {res['mode']}",
+        f"  cages:     {', '.join(res['cages']) if res['cages'] else 'n/a (sidecar)'}",
+        f"  files:     {res['file_count']}",
+        f"  lock file: {res['lock_file']}",
+    ])
+    return 0
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    if args.scaffold:
+        if not args.template:
+            raise ValueError("--template is required when using --scaffold")
+        res = scaffold_conversion(
+            Path(args.target_dir),
+            name=args.scaffold,
+            template=args.template,
+            lang=args.lang,
+            dry_run=args.dry_run,
+        )
+        prefix = "[convert --scaffold --dry-run]" if args.dry_run else "[convert --scaffold]"
+        _emit(res, args.json, [
+            f"{prefix} {res['module_dir']}",
+            f"  template:  {res['template']}",
+            f"  adapter:   {res['adapter']}",
+            f"  diff_test: {res['diff_test']}",
+        ])
+        return 0
+
+    res = scan_hot_paths(Path(args.target_dir))
+    lines = [
+        f"[convert --scan-only] {res['target_dir']}",
+        f"  files_scanned:   {res['files_scanned']}",
+        f"  candidate_count: {res['candidate_count']}",
+    ]
+    for c in res["candidates"][:25]:
+        lines.append(
+            f"  - [{c['score']}] {c['file']}:{c['line']} ({c['category']}) -> {c['recommended']} [{c['caps']}]"
+        )
+    _emit(res, args.json, lines)
+    return 0
+
+
+def cmd_skills(args: argparse.Namespace) -> int:
+    res = install_skills(
+        Path(args.target_dir),
+        targets=args.targets,
+        skills_source=Path(args.skills_source) if args.skills_source else None,
+        dry_run=args.dry_run,
+    )
+    prefix = "[skills --dry-run]" if args.dry_run else "[skills]"
+    _emit(res, args.json, [
+        f"{prefix} {res['target_dir']}",
+        f"  targets:   {', '.join(res['targets'])}",
+        f"  skills:    {', '.join(res['skills'])}",
+        f"  agents_md: {res['agents_md_status'] or 'skipped'}",
+    ])
+    return 0
+
+
+def cmd_verify_lock(args: argparse.Namespace) -> int:
+    res = verify_lock(Path(args.target_dir))
+    status = "PASS" if res["ok"] else "FAIL"
+    lines = [
+        f"[verify-lock] {res['target_dir']} -> {status}",
+        f"  checked: {res['checked']}",
+    ]
+    for f in res.get("failures", []):
+        lines.append(f"  - {f}")
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="install-blood",
+        description=f"Drop-in Blood cage/sidecar installer, hot-path converter, and skill installer. {MOTTO}",
+    )
+    parser.add_argument("--version", action="version", version=f"install-blood {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_det = sub.add_parser("detect", help="Auto-detect target repo runtimes and recommended Blood mode.")
+    p_det.add_argument("target_dir")
+    p_det.add_argument("--json", action="store_true")
+    p_det.add_argument("--dry-run", action="store_true")
+    p_det.set_defaults(func=cmd_detect)
+
+    p_att = sub.add_parser("attach", help="Attach Blood cages (Wasm/native) or mcp-firewall sidecar + blood.lock.json.")
+    p_att.add_argument("target_dir")
+    p_att.add_argument("--mode", choices=("auto", "wasm", "native", "mcp-firewall"), default="auto")
+    p_att.add_argument("--cages", default="all", help=f"all or comma-separated subset of: {', '.join(KNOWN_CAGES)}")
+    p_att.add_argument("--prebuilt-dir", help="Optional directory containing prebuilt lib*.so libraries (native mode).")
+    p_att.add_argument("--cages-source", help="Optional blood-cages checkout to compile native .so libraries.")
+    p_att.add_argument("--no-build", action="store_true", help="Skip compiling native/sidecar binaries even if blood is present.")
+    p_att.add_argument("--json", action="store_true")
+    p_att.add_argument("--dry-run", action="store_true")
+    p_att.set_defaults(func=cmd_attach)
+
+    p_conv = sub.add_parser("convert", help="Scan for hot-path conversion candidates or scaffold a Blood module + diff test.")
+    p_conv.add_argument("target_dir")
+    p_conv.add_argument("--scan-only", action="store_true", help="Scan and rank candidates without modifying files (default).")
+    p_conv.add_argument("--scaffold", help="Module name to scaffold under blood/<name>/.")
+    p_conv.add_argument("--template", choices=VALID_TEMPLATES, help="Template name for --scaffold.")
+    p_conv.add_argument("--lang", choices=("python", "node"), help="Host adapter language for --scaffold.")
+    p_conv.add_argument("--json", action="store_true")
+    p_conv.add_argument("--dry-run", action="store_true")
+    p_conv.set_defaults(func=cmd_convert)
+
+    p_sk = sub.add_parser("skills", help="Install neutral blood-skills into agent directories and AGENTS.md.")
+    p_sk.add_argument("target_dir")
+    p_sk.add_argument("--targets", default="cursor,claude,codex,agents-md")
+    p_sk.add_argument("--skills-source", help="Optional directory containing <skill>/SKILL.md folders.")
+    p_sk.add_argument("--json", action="store_true")
+    p_sk.add_argument("--dry-run", action="store_true")
+    p_sk.set_defaults(func=cmd_skills)
+
+    p_vl = sub.add_parser("verify-lock", help="Fail-closed SHA256 + 0-import Wasm verifier for blood.lock.json.")
+    p_vl.add_argument("target_dir")
+    p_vl.add_argument("--json", action="store_true")
+    p_vl.add_argument("--dry-run", action="store_true")
+    p_vl.set_defaults(func=cmd_verify_lock)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        print(f"install-blood error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

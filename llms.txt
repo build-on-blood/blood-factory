@@ -40,3 +40,4 @@ Evidence is labeled MEASURED (hardware, toolchain, repro command) or REPORTED (s
 
 - templates/effect-sandbox/: zero-capability (caps: []) algebraic effect-handler (provide { ... }) deterministic sandbox template (5/5 Blood tests, repro verified).
 - sidecars/mcp-firewall/: caps: [.Stdio] MCP JSON-RPC 2.0 tool-call firewall sidecar (8/8 Blood tests, 2/2 service_wiring leak controls, 673/673 live stdio checks, dual-build byte-identical).
+- bin/install-blood: drop-in Blood attach (wasm/native/mcp-firewall), convert (scan + scaffold + diff_test), skills, and verify-lock (see docs/INSTALL-BLOOD.md).
