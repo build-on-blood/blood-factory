@@ -1,0 +1,145 @@
+namespace effect_sandbox
+
+// Deterministic agent-tool sandbox using Blood service layers and provide.
+// The agent logic is identical under every handler. Handlers virtualize Clock, Env, and Tools.
+// No host clock, environment, filesystem, or network is used. caps: [].
+
+@derive(Copy)
+pub struct ToolDenied { code: u32 }
+
+@derive(Copy)
+pub struct Outcome {
+    status: u32,
+    value: u64,
+    digest: u64,
+    steps: u64,
+}
+
+pub service Clock {
+    fn now_ms() -> u64
+}
+
+pub service Env {
+    fn lookup(key: u32) -> u64
+}
+
+pub service Tools {
+    fn dispatch(tool: u32, arg: u64) -> u64 fails { ToolDenied }
+}
+
+layer Clock.Replay: Clock {
+    fn now_ms() -> u64 { 1000 }
+}
+
+layer Clock.Jump: Clock {
+    fn now_ms() -> u64 { 900000 }
+}
+
+layer Env.Replay: Env {
+    fn lookup(key: u32) -> u64 { 7 }
+}
+
+layer Env.Malformed: Env {
+    fn lookup(key: u32) -> u64 { 0 }
+}
+
+layer Tools.Replay: Tools {
+    fn dispatch(tool: u32, arg: u64) -> u64 { arg + tool.to_u64() }
+}
+
+layer Tools.Deny: Tools {
+    fn dispatch(tool: u32, arg: u64) -> u64 fails { ToolDenied } {
+        fail ToolDenied { code: 1 }
+    }
+}
+
+@overflow(wrap)
+fn fnv_step(h: u64, b: u64) -> u64 {
+    (h ^ b) * 1099511628211
+}
+
+fn digest3(a: u64, b: u64, c: u64) -> u64 {
+    let h = 14695981039346656037
+    let h = fnv_step(h, a)
+    let h = fnv_step(h, b)
+    fnv_step(h, c)
+}
+
+// status: 0 ok, 1 tool denied, 2 malformed env response, 3 clock jump beyond replay window
+fn run_agent() -> Outcome needs { Clock, Env, Tools } {
+    let t = Clock.now_ms()
+    let limit = Env.lookup(1)
+    if limit == 0 || limit > 1000 {
+        return Outcome { status: 2, value: 0, digest: digest3(t, limit, 0), steps: 2 }
+    }
+    if t > 100000 {
+        return Outcome { status: 3, value: 0, digest: digest3(t, limit, 0), steps: 2 }
+    }
+    let got = try { Tools.dispatch(1, limit)? } catch { ToolDenied { .. } => { return Outcome { status: 1, value: 0, digest: digest3(t, limit, 1), steps: 3 } } }
+    Outcome { status: 0, value: t + got, digest: digest3(t, limit, got), steps: 3 }
+}
+
+pub fn main() -> u8 {
+    let status: u32 = 0
+    provide { Clock.Replay, Env.Replay, Tools.Replay } {
+        status = run_agent().status
+    }
+    if status != 0 { return 1 }
+    provide { Clock.Replay, Env.Replay, Tools.Deny } {
+        status = run_agent().status
+    }
+    if status != 1 { return 1 }
+    0
+}
+
+test "replay handler is deterministic" {
+    provide { Clock.Replay, Env.Replay, Tools.Replay } {
+        let a = run_agent()
+        let b = run_agent()
+        assert a.status == 0
+        assert a.value == 1008
+        assert a.steps == 3
+        assert a.digest == b.digest
+        assert a.digest == 10087227591975904872
+        assert a.value == b.value
+    }
+}
+
+test "denied tool fails closed" {
+    provide { Clock.Replay, Env.Replay, Tools.Deny } {
+        let a = run_agent()
+        assert a.status == 1
+        assert a.value == 0
+        assert a.digest == 10087219895394507395
+    }
+}
+
+test "malformed env response fails closed" {
+    provide { Clock.Replay, Env.Malformed, Tools.Replay } {
+        let a = run_agent()
+        assert a.status == 2
+        assert a.value == 0
+        assert a.digest == 10093914821697359599
+    }
+}
+
+test "clock jump fails closed" {
+    provide { Clock.Jump, Env.Replay, Tools.Replay } {
+        let a = run_agent()
+        assert a.status == 3
+        assert a.value == 0
+        assert a.digest == 14770304983287832760
+    }
+}
+
+test "same agent differs only by handler" {
+    let replay = 0
+    provide { Clock.Replay, Env.Replay, Tools.Replay } {
+        replay = run_agent().digest
+    }
+    let denied = 0
+    provide { Clock.Replay, Env.Replay, Tools.Deny } {
+        denied = run_agent().digest
+    }
+    assert replay != denied
+}

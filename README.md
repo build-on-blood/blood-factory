@@ -59,6 +59,7 @@ make verify
 | `policy-cage` | Pure zero-IO policy evaluator with Stdio JSONL harness | `exe` | `s` | `[.Stdio]` |
 | `binary-validator` | Bounds-checked `BFV1` binary frame validator + fuzz corpus | `exe` | `s` | `[.Stdio]` |
 | `cdylib-worker` | Zero-capability C-ABI shared library + Python `ctypes` trap tests | `cdylib` | `s` | `[]` |
+| `effect-sandbox` | Zero-capability (`caps: []`) algebraic effect-handler (`provide { ... }`) deterministic sandbox with replay and fault-injection tests | `[]` | `exe` |
 | `sidecar-cli` | Low-RAM CLI worker with explicit `needs` / `provide` fake-effect tests | `exe` | `s` | `[.Stdio]` |
 
 ## `MEASURED` Verification Results
@@ -93,3 +94,7 @@ CLI unit tests (`python3 -m unittest discover -s tests -v`): **5/5 PASS** (`4.18
 ## Plain-named tools
 
 [tools/](tools/) holds fourteen small Blood command-line tools ported from the Blood Grimoire organization and renamed with plain names, plus two pure `caps: []` C ABI library packages. See [tools/README.md](tools/README.md) for the name mapping and [tools/RECEIPTS.md](tools/RECEIPTS.md) for measured results. Verify them with `python3 tools/verify_tools.py`.
+
+## Sidecars
+
+- [`sidecars/mcp-firewall/`](sidecars/mcp-firewall/): capability-gated (`caps: [.Stdio]`) MCP JSON-RPC 2.0 tool-call firewall sidecar (SSRF, path traversal, secret egress, JSON depth bomb, spend cap, and attempt-window rate limit). Measured `673/673` live stdio checks, `12,000` frames in `14.795 ms` (~`811,111` frames/s), `53.238 µs` median ping round trip.

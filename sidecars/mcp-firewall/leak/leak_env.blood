@@ -1,0 +1,8 @@
+// e8-expect-diag: service_wiring
+namespace e8_leak_env
+
+// Negative control: environment access requested from a caps: [.Stdio] package.
+pub fn main() -> u8 needs { std.sys.Env } {
+    let _ = std.sys.Env.var("POLICY_OVERRIDE")
+    0
+}

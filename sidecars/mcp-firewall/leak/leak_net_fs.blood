@@ -1,0 +1,9 @@
+// e8-expect-diag: service_wiring
+namespace e8_leak_net_fs
+
+// Negative control: network and filesystem access requested from a caps: [.Stdio] package.
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Fs } {
+    let _ = try std.sys.Fs.read_text("/etc/hostname")
+    let _ = try std.sys.Net.listen(std.sys.SocketAddr.localhost(9), std.sys.ListenOptions {})
+    0
+}

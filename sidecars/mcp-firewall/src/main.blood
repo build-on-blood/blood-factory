@@ -1,0 +1,1249 @@
+namespace mcp_firewall
+
+// Experiment E8: caps: [.Stdio] MCP JSON-RPC 2.0 tool-call firewall sidecar.
+// Reads newline-delimited JSON-RPC frames on stdin and writes one verdict line per frame.
+// Five guard layers, all pure byte scans over borrowed b"..." literals:
+//   1. JSON framing and nesting depth
+//   2. URL / domain allowlist and SSRF guard
+//   3. Path-traversal guard (root "/srv/agent")
+//   4. Secret-egress scanner (word-boundary sk-, ghp_, AKIA, private-key headers)
+//   5. Spend cap and fixed-window rate guard, kept in memory for the life of the process
+//
+// One process is one session. The fixed window counts tools/call attempts, because
+// caps: [.Stdio] cannot read a clock.
+
+pub const MAX_LINE: u64 = 65536
+pub const MAX_DEPTH: u64 = 16
+pub const MAX_KEYS: u64 = 64
+pub const SPEND_CAP: u64 = 100
+pub const RATE_LIMIT: u64 = 8
+pub const WINDOW_SPAN: u64 = 16
+pub const MAX_URL_BYTES: u64 = 2048
+pub const MAX_PATH_BYTES: u64 = 4096
+
+@derive(Copy)
+pub struct Span {
+    start: u64,
+    end: u64,
+    present: bool,
+    escaped: bool,
+}
+
+pub struct Doc {
+    status: u32,
+    next: u64,
+    is_object: bool,
+    jsonrpc_present: bool,
+    jsonrpc_20: bool,
+    id: Span,
+    method: Span,
+    params_present: bool,
+    params_object: bool,
+    name: Span,
+    args_present: bool,
+    url: Span,
+    path: Span,
+    cost_present: bool,
+    cost: u64,
+    cost_bad: bool,
+    secret: bool,
+    sensitive_escape: bool,
+}
+
+@derive(Copy)
+pub struct StrRes {
+    status: u32,
+    next: u64,
+    start: u64,
+    end: u64,
+    escaped: bool,
+    saw_u: bool,
+    decoded_len: u64,
+}
+
+@derive(Copy)
+pub struct Session {
+    spent: u64,
+    attempts: u64,
+    window_used: u64,
+    window_id: u64,
+}
+
+fn empty_span() -> Span {
+    Span { start: 0, end: 0, present: false, escaped: false }
+}
+
+fn empty_doc() -> Doc {
+    Doc {
+        status: 0,
+        next: 0,
+        is_object: false,
+        jsonrpc_present: false,
+        jsonrpc_20: false,
+        id: empty_span(),
+        method: empty_span(),
+        params_present: false,
+        params_object: false,
+        name: empty_span(),
+        args_present: false,
+        url: empty_span(),
+        path: empty_span(),
+        cost_present: false,
+        cost: 0,
+        cost_bad: false,
+        secret: false,
+        sensitive_escape: false,
+    }
+}
+
+fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { return b + 32 }
+    b
+}
+
+fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { return b - '0' }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10 }
+    if b >= 'A' && b <= 'F' { return b - 'A' + 10 }
+    0
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+fn is_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b)
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn lit_at(data: [u8], at: u64, lit: [u8], ci: bool) -> bool {
+    if at > data.len() || lit.len() > data.len() - at { return false }
+    let j: u64 = 0
+    while j < lit.len() {
+        let a = data[at + j]
+        let b = lit[j]
+        if ci {
+            if lower(a) != lower(b) { return false }
+        } else if a != b {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+fn span_eq_lit(data: [u8], s: Span, lit: [u8]) -> bool {
+    if !s.present || s.escaped { return false }
+    if s.end < s.start { return false }
+    if s.end - s.start != lit.len() { return false }
+    lit_at(data, s.start, lit, false)
+}
+
+fn raw_eq(data: [u8], a0: u64, a1: u64, b0: u64, b1: u64) -> bool {
+    if a1 < a0 || b1 < b0 { return false }
+    if a1 - a0 != b1 - b0 { return false }
+    let j: u64 = 0
+    while j < a1 - a0 {
+        if data[a0 + j] != data[b0 + j] { return false }
+        j += 1
+    }
+    true
+}
+
+fn skip_ws(d: [u8], i: u64) -> u64 {
+    let p = i
+    while p < d.len() && is_ws(d[p]) { p += 1 }
+    p
+}
+
+fn sk_boundary_before(d: [u8], i: u64) -> bool {
+    if i == 0 { return true }
+    !is_alnum(d[i - 1])
+}
+
+fn secret_at(d: [u8], i: u64) -> bool {
+    if lit_at(d, i, b"ghp_", false) { return true }
+    if lit_at(d, i, b"gho_", false) { return true }
+    if lit_at(d, i, b"ghu_", false) { return true }
+    if lit_at(d, i, b"ghs_", false) { return true }
+    if lit_at(d, i, b"ghr_", false) { return true }
+    if lit_at(d, i, b"github_pat_", false) { return true }
+    if lit_at(d, i, b"sk-", false) && sk_boundary_before(d, i) { return true }
+    if lit_at(d, i, b"AKIA", false) { return true }
+    if lit_at(d, i, b"ASIA", false) { return true }
+    if lit_at(d, i, b"-----BEGIN", false) { return true }
+    if lit_at(d, i, b"xoxb-", false) { return true }
+    if lit_at(d, i, b"xoxp-", false) { return true }
+    if lit_at(d, i, b"xoxa-", false) { return true }
+    if lit_at(d, i, b"xoxr-", false) { return true }
+    if lit_at(d, i, b"AIza", false) {
+        if i + 39 <= d.len() {
+            let j = i + 4
+            let ok = true
+            while j < i + 39 {
+                let b = d[j]
+                if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b) || b == '_' || b == '-') { ok = false }
+                j += 1
+            }
+            if ok { return true }
+        }
+    }
+    false
+}
+
+fn scan_secret_n(d: [u8], n: u64) -> bool {
+    let i: u64 = 0
+    while i < n {
+        if secret_at(d, i) { return true }
+        i += 1
+    }
+    false
+}
+
+fn entry_match(url: [u8], hs: u64, he: u64, e: [u8]) -> bool {
+    let n = he - hs
+    if e[0] == '.' {
+        return n > e.len() && lit_at(url, he - e.len(), e, true)
+    }
+    n == e.len() && lit_at(url, hs, e, true)
+}
+
+fn numeric_host(url: [u8], hs: u64, he: u64) -> bool {
+    let i = hs
+    let label_len: u64 = 0
+    let hex = false
+    while i < he {
+        let b = url[i]
+        if b == '.' {
+            if label_len == 0 { return false }
+            label_len = 0
+            hex = false
+        } else if label_len == 1 && hex == false && url[i - 1] == '0' && (b == 'x' || b == 'X') {
+            hex = true
+            label_len += 1
+        } else if hex {
+            if !is_hex(b) { return false }
+            label_len += 1
+        } else {
+            if !is_digit(b) { return false }
+            label_len += 1
+        }
+        i += 1
+    }
+    if label_len == 0 { return false }
+    if hex && label_len == 2 { return false }
+    true
+}
+
+fn local_host(url: [u8], hs: u64, he: u64) -> bool {
+    let end = he
+    if end > hs && url[end - 1] == '.' { end -= 1 }
+    let lit = b"localhost"
+    let n = end - hs
+    if n == lit.len() && lit_at(url, hs, lit, true) { return true }
+    let dotted = b".localhost"
+    if n > dotted.len() && lit_at(url, end - dotted.len(), dotted, true) { return true }
+    false
+}
+
+fn host_allowed_ci(url: [u8], hs: u64, he: u64) -> bool {
+    if entry_match(url, hs, he, b"api.example.com") { return true }
+    if entry_match(url, hs, he, b"example.org") { return true }
+    if entry_match(url, hs, he, b".trusted.example") { return true }
+    if entry_match(url, hs, he, b".cdn.example.net") { return true }
+    false
+}
+
+pub fn url_check(url: [u8]) -> u32 {
+    let n = url.len()
+    if n == 0 { return 1 }
+    if n > MAX_URL_BYTES { return 2 }
+    let i: u64 = 0
+    while i < n {
+        let b = url[i]
+        if b <= 32 || b >= 127 || b == '\\' { return 3 }
+        if b == '%' {
+            if i + 2 >= n || !is_hex(url[i + 1]) || !is_hex(url[i + 2]) { return 3 }
+        }
+        i += 1
+    }
+    let scheme = b"https://"
+    if !lit_at(url, 0, scheme, true) { return 4 }
+    let a_start: u64 = 8
+    let a_end = a_start
+    while a_end < n && url[a_end] != '/' && url[a_end] != '?' && url[a_end] != '#' { a_end += 1 }
+    if a_end == a_start { return 6 }
+    i = a_start
+    while i < a_end {
+        if url[i] == '@' { return 5 }
+        i += 1
+    }
+    let hs = a_start
+    let he = a_end
+    if url[a_start] == '[' {
+        let close = a_start
+        while close < a_end && url[close] != ']' { close += 1 }
+        if close == a_end || close == a_start + 1 { return 6 }
+        let j = a_start + 1
+        while j < close {
+            let b = url[j]
+            if !(is_hex(b) || b == ':' || b == '.') { return 6 }
+            j += 1
+        }
+        if close + 1 < a_end {
+            if url[close + 1] != ':' { return 6 }
+            j = close + 2
+            if j == a_end { return 6 }
+            while j < a_end {
+                if !is_digit(url[j]) { return 6 }
+                j += 1
+            }
+        }
+        return 7
+    }
+    let colon = a_end
+    i = a_start
+    while i < a_end {
+        if url[i] == ':' {
+            colon = i
+            break
+        }
+        i += 1
+    }
+    if colon < a_end {
+        he = colon
+        let j = colon + 1
+        if j == a_end { return 6 }
+        while j < a_end {
+            if !is_digit(url[j]) { return 6 }
+            j += 1
+        }
+    }
+    if he == hs { return 6 }
+    if numeric_host(url, hs, he) { return 7 }
+    if local_host(url, hs, he) { return 8 }
+    let label_len: u64 = 0
+    i = hs
+    while i < he {
+        let b = lower(url[i])
+        if b == '.' {
+            if label_len == 0 { return 10 }
+            label_len = 0
+        } else if (b >= 'a' && b <= 'z') || is_digit(b) || b == '-' {
+            if b == '-' && label_len == 0 { return 10 }
+            label_len += 1
+        } else {
+            return 10
+        }
+        if b == '.' && i > hs && url[i - 1] == '-' { return 10 }
+        i += 1
+    }
+    if label_len == 0 {
+        if url[he - 1] == '-' { return 10 }
+    } else if url[he - 1] == '-' {
+        return 10
+    }
+    if host_allowed_ci(url, hs, he) { return 0 }
+    9
+}
+
+fn overlong_dot_at(p: [u8], i: u64) -> bool {
+    if i + 1 >= p.len() { return false }
+    (p[i] == 192 || p[i] == 193) && p[i + 1] == 174
+}
+
+fn fullwidth_dot_at(p: [u8], i: u64) -> bool {
+    if i + 2 >= p.len() { return false }
+    p[i] == 239 && p[i + 1] == 188 && p[i + 2] == 142
+}
+
+pub fn path_check(p: [u8]) -> u32 {
+    let n = p.len()
+    if n == 0 { return 1 }
+    if n > MAX_PATH_BYTES { return 2 }
+    let i: u64 = 0
+    while i < n {
+        if p[i] == 0 { return 3 }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        if p[i] < 32 || p[i] == 127 { return 4 }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        if p[i] == '\\' { return 5 }
+        i += 1
+    }
+    if p[0] != '/' { return 6 }
+    let seg_start: u64 = 0
+    i = 0
+    while i <= n {
+        let at_end = i == n
+        let sep = at_end || p[i] == '/'
+        if sep {
+            if i - seg_start == 2 && p[seg_start] == '.' && p[seg_start + 1] == '.' { return 7 }
+            seg_start = i + 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        if overlong_dot_at(p, i) || fullwidth_dot_at(p, i) { return 7 }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        if p[i] == '%' { return 8 }
+        i += 1
+    }
+    let r = b"/srv/agent"
+    if n == r.len() && lit_at(p, 0, r, false) { return 0 }
+    if n > r.len() && lit_at(p, 0, r, false) && p[r.len()] == '/' { return 0 }
+    9
+}
+
+fn parse_string(d: [u8], i: u64, mut scratch: [u8; 65536]) -> StrRes {
+    let res = StrRes { status: 0, next: i, start: 0, end: 0, escaped: false, saw_u: false, decoded_len: 0 }
+    if i >= d.len() || d[i] != '"' {
+        res.status = 1
+        return res
+    }
+    let start = i + 1
+    let p = start
+    let n: u64 = 0
+    while p < d.len() {
+        let b = d[p]
+        if b == '"' {
+            res.start = start
+            res.end = p
+            res.decoded_len = n
+            res.next = p + 1
+            return res
+        }
+        if b < 32 {
+            res.status = 1
+            res.next = p
+            return res
+        }
+        if b == '\\' {
+            res.escaped = true
+            if p + 1 >= d.len() {
+                res.status = 1
+                res.next = p
+                return res
+            }
+            let e = d[p + 1]
+            if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+                let out = e
+                if e == 'b' { out = 8 }
+                if e == 'f' { out = 12 }
+                if e == 'n' { out = 10 }
+                if e == 'r' { out = 13 }
+                if e == 't' { out = 9 }
+                if n >= 65536 {
+                    res.status = 3
+                    res.next = p
+                    return res
+                }
+                scratch[n] = out
+                n += 1
+                p += 2
+            } else if e == 'u' {
+                res.saw_u = true
+                if p + 5 >= d.len() || !is_hex(d[p + 2]) || !is_hex(d[p + 3]) || !is_hex(d[p + 4]) || !is_hex(d[p + 5]) {
+                    res.status = 1
+                    res.next = p
+                    return res
+                }
+                let cp = hex_val(d[p + 2]).to_u64() * 4096 + hex_val(d[p + 3]).to_u64() * 256 + hex_val(d[p + 4]).to_u64() * 16 + hex_val(d[p + 5]).to_u64()
+                if n >= 65536 {
+                    res.status = 3
+                    res.next = p
+                    return res
+                }
+                if cp <= 127 {
+                    scratch[n] = cp.to_u8()
+                } else {
+                    scratch[n] = 63
+                }
+                n += 1
+                p += 6
+            } else {
+                res.status = 1
+                res.next = p
+                return res
+            }
+        } else {
+            if n >= 65536 {
+                res.status = 3
+                res.next = p
+                return res
+            }
+            scratch[n] = b
+            n += 1
+            p += 1
+        }
+    }
+    res.status = 1
+    res.next = p
+    res
+}
+
+fn parse_number(d: [u8], i: u64, mut doc: Doc) -> Doc {
+    let p = i
+    if p < d.len() && d[p] == '-' { p += 1 }
+    if p >= d.len() || !is_digit(d[p]) {
+        if doc.status == 0 { doc.status = 1 }
+        doc.next = p
+        return doc
+    }
+    if d[p] == '0' {
+        p += 1
+        if p < d.len() && is_digit(d[p]) {
+            if doc.status == 0 { doc.status = 1 }
+            doc.next = p
+            return doc
+        }
+    } else {
+        while p < d.len() && is_digit(d[p]) { p += 1 }
+    }
+    if p < d.len() && d[p] == '.' {
+        p += 1
+        if p >= d.len() || !is_digit(d[p]) {
+            if doc.status == 0 { doc.status = 1 }
+            doc.next = p
+            return doc
+        }
+        while p < d.len() && is_digit(d[p]) { p += 1 }
+    }
+    if p < d.len() && (d[p] == 'e' || d[p] == 'E') {
+        p += 1
+        if p < d.len() && (d[p] == '+' || d[p] == '-') { p += 1 }
+        if p >= d.len() || !is_digit(d[p]) {
+            if doc.status == 0 { doc.status = 1 }
+            doc.next = p
+            return doc
+        }
+        while p < d.len() && is_digit(d[p]) { p += 1 }
+    }
+    doc.next = p
+    doc
+}
+
+fn parse_literal(d: [u8], i: u64, lit: [u8], mut doc: Doc) -> Doc {
+    if !lit_at(d, i, lit, false) {
+        if doc.status == 0 { doc.status = 1 }
+        doc.next = i
+        return doc
+    }
+    doc.next = i + lit.len()
+    doc
+}
+
+fn key_is(d: [u8], s: StrRes, lit: [u8]) -> bool {
+    if s.escaped { return false }
+    if s.end < s.start { return false }
+    if s.end - s.start != lit.len() { return false }
+    lit_at(d, s.start, lit, false)
+}
+
+// Parse a non-negative integer token into cost. Rejects signs, fractions, and exponents.
+fn read_cost(d: [u8], start: u64, end: u64, mut doc: Doc) -> Doc {
+    doc.cost_present = true
+    if start >= end {
+        doc.cost_bad = true
+        return doc
+    }
+    if d[start] == '-' || d[start] == '+' {
+        doc.cost_bad = true
+        return doc
+    }
+    let v: u64 = 0
+    let p = start
+    while p < end {
+        if !is_digit(d[p]) {
+            doc.cost_bad = true
+            return doc
+        }
+        let digit = (d[p] - '0').to_u64()
+        if v > 1844674407370955161 {
+            doc.cost_bad = true
+            return doc
+        }
+        v = v * 10 + digit
+        p += 1
+    }
+    doc.cost = v
+    doc
+}
+
+fn parse_value(d: [u8], i: u64, depth: u64, role: u32, mut doc: Doc, mut scratch: [u8; 65536]) -> Doc {
+    if doc.status != 0 { return doc }
+    let p = skip_ws(d, i)
+    if p >= d.len() {
+        doc.status = 1
+        doc.next = p
+        return doc
+    }
+    let b = d[p]
+    if b == '{' || b == '[' {
+        if depth + 1 > MAX_DEPTH {
+            doc.status = 2
+            doc.next = p
+            return doc
+        }
+        if b == '{' {
+            return parse_object(d, p, depth + 1, role, mut doc, mut scratch)
+        }
+        return parse_array(d, p, depth + 1, mut doc, mut scratch)
+    }
+    if b == '"' {
+        let sr = parse_string(d, p, mut scratch)
+        if sr.status != 0 {
+            doc.status = sr.status
+            doc.next = sr.next
+            return doc
+        }
+        if scan_secret_n(scratch, sr.decoded_len) { doc.secret = true }
+        doc.next = sr.next
+        return doc
+    }
+    if b == 't' { return parse_literal(d, p, b"true", mut doc) }
+    if b == 'f' { return parse_literal(d, p, b"false", mut doc) }
+    if b == 'n' { return parse_literal(d, p, b"null", mut doc) }
+    if b == '-' || is_digit(b) { return parse_number(d, p, mut doc) }
+    doc.status = 1
+    doc.next = p
+    doc
+}
+
+fn parse_array(d: [u8], i: u64, depth: u64, mut doc: Doc, mut scratch: [u8; 65536]) -> Doc {
+    let p = skip_ws(d, i + 1)
+    if p < d.len() && d[p] == ']' {
+        doc.next = p + 1
+        return doc
+    }
+    let going = true
+    while going {
+        doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+        if doc.status != 0 { return doc }
+        p = skip_ws(d, doc.next)
+        if p < d.len() && d[p] == ',' {
+            p = p + 1
+            continue
+        }
+        if p < d.len() && d[p] == ']' {
+            doc.next = p + 1
+            return doc
+        }
+        doc.status = 1
+        doc.next = p
+        return doc
+    }
+    doc
+}
+
+fn parse_object(d: [u8], i: u64, depth: u64, role: u32, mut doc: Doc, mut scratch: [u8; 65536]) -> Doc {
+    if role == 1 { doc.is_object = true }
+    let key_starts: [u64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let key_ends: [u64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let key_count: u64 = 0
+    let p = skip_ws(d, i + 1)
+    if p < d.len() && d[p] == '}' {
+        doc.next = p + 1
+        return doc
+    }
+    let going = true
+    while going {
+        p = skip_ws(d, p)
+        if p >= d.len() || d[p] != '"' {
+            doc.status = 1
+            doc.next = p
+            return doc
+        }
+        let kr = parse_string(d, p, mut scratch)
+        if kr.status != 0 {
+            doc.status = kr.status
+            doc.next = kr.next
+            return doc
+        }
+        if kr.escaped {
+            // Escaped keys can hide "url", "path", or "cost". Fail closed.
+            doc.status = 1
+            doc.next = kr.next
+            return doc
+        }
+        if key_count >= MAX_KEYS {
+            doc.status = 4
+            doc.next = kr.next
+            return doc
+        }
+        let k: u64 = 0
+        while k < key_count {
+            if raw_eq(d, key_starts[k], key_ends[k], kr.start, kr.end) {
+                doc.status = 1
+                doc.next = kr.next
+                return doc
+            }
+            k += 1
+        }
+        key_starts[key_count] = kr.start
+        key_ends[key_count] = kr.end
+        key_count += 1
+        if scan_secret_n(scratch, kr.decoded_len) { doc.secret = true }
+
+        p = skip_ws(d, kr.next)
+        if p >= d.len() || d[p] != ':' {
+            doc.status = 1
+            doc.next = p
+            return doc
+        }
+        p = skip_ws(d, p + 1)
+
+        let child_role: u32 = 0
+        if role == 1 && key_is(d, kr, b"params") { child_role = 2 }
+        if role == 2 && key_is(d, kr, b"arguments") { child_role = 3 }
+
+        if role == 1 && key_is(d, kr, b"id") {
+            let id_start = p
+            doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+            if doc.status != 0 { return doc }
+            doc.id = Span { start: id_start, end: doc.next, present: true, escaped: false }
+        } else if role == 1 && key_is(d, kr, b"jsonrpc") {
+            doc.jsonrpc_present = true
+            if p < d.len() && d[p] == '"' {
+                let vr = parse_string(d, p, mut scratch)
+                if vr.status != 0 {
+                    doc.status = vr.status
+                    doc.next = vr.next
+                    return doc
+                }
+                if !vr.escaped && vr.end - vr.start == 3 && lit_at(d, vr.start, b"2.0", false) {
+                    doc.jsonrpc_20 = true
+                }
+                if scan_secret_n(scratch, vr.decoded_len) { doc.secret = true }
+                doc.next = vr.next
+            } else {
+                doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+                if doc.status != 0 { return doc }
+            }
+        } else if role == 1 && key_is(d, kr, b"method") {
+            if p < d.len() && d[p] == '"' {
+                let vr = parse_string(d, p, mut scratch)
+                if vr.status != 0 {
+                    doc.status = vr.status
+                    doc.next = vr.next
+                    return doc
+                }
+                doc.method = Span { start: vr.start, end: vr.end, present: true, escaped: vr.escaped }
+                if scan_secret_n(scratch, vr.decoded_len) { doc.secret = true }
+                doc.next = vr.next
+            } else {
+                doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+                if doc.status != 0 { return doc }
+                doc.method = Span { start: p, end: doc.next, present: true, escaped: true }
+            }
+        } else if role == 2 && key_is(d, kr, b"name") {
+            if p < d.len() && d[p] == '"' {
+                let vr = parse_string(d, p, mut scratch)
+                if vr.status != 0 {
+                    doc.status = vr.status
+                    doc.next = vr.next
+                    return doc
+                }
+                doc.name = Span { start: vr.start, end: vr.end, present: true, escaped: vr.escaped }
+                if scan_secret_n(scratch, vr.decoded_len) { doc.secret = true }
+                doc.next = vr.next
+            } else {
+                doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+                if doc.status != 0 { return doc }
+            }
+        } else if role == 3 && (key_is(d, kr, b"url") || key_is(d, kr, b"path")) {
+            let is_url = key_is(d, kr, b"url")
+            if p < d.len() && d[p] == '"' {
+                let vr = parse_string(d, p, mut scratch)
+                if vr.status != 0 {
+                    doc.status = vr.status
+                    doc.next = vr.next
+                    return doc
+                }
+                if scan_secret_n(scratch, vr.decoded_len) { doc.secret = true }
+                if vr.escaped { doc.sensitive_escape = true }
+                // Store decoded bytes back? Checks run later on raw span only if unescaped.
+                let sp = Span { start: vr.start, end: vr.end, present: true, escaped: vr.escaped }
+                if is_url { doc.url = sp } else { doc.path = sp }
+                doc.next = vr.next
+            } else {
+                doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+                if doc.status != 0 { return doc }
+                let sp = Span { start: p, end: doc.next, present: true, escaped: true }
+                if is_url { doc.url = sp } else { doc.path = sp }
+            }
+        } else if role == 3 && key_is(d, kr, b"cost") {
+            let c0 = p
+            doc = parse_value(d, p, depth, 0, mut doc, mut scratch)
+            if doc.status != 0 { return doc }
+            doc = read_cost(d, c0, doc.next, mut doc)
+        } else {
+            if child_role == 2 {
+                doc.params_present = true
+                if p < d.len() && d[p] == '{' { doc.params_object = true }
+            }
+            if child_role == 3 { doc.args_present = true }
+            doc = parse_value(d, p, depth, child_role, mut doc, mut scratch)
+            if doc.status != 0 { return doc }
+        }
+
+        p = skip_ws(d, doc.next)
+        if p < d.len() && d[p] == ',' {
+            p = p + 1
+            continue
+        }
+        if p < d.len() && d[p] == '}' {
+            doc.next = p + 1
+            return doc
+        }
+        doc.status = 1
+        doc.next = p
+        return doc
+    }
+    doc
+}
+
+pub fn parse_frame(d: [u8], mut scratch: [u8; 65536]) -> Doc {
+    let doc = empty_doc()
+    if d.len() > MAX_LINE {
+        doc.status = 3
+        return doc
+    }
+    let p = skip_ws(d, 0)
+    if p >= d.len() {
+        doc.status = 1
+        return doc
+    }
+    doc = parse_value(d, p, 0, 1, mut doc, mut scratch)
+    if doc.status != 0 { return doc }
+    let end = skip_ws(d, doc.next)
+    if end != d.len() {
+        doc.status = 1
+    }
+    if d[p] != '{' { doc.is_object = false }
+    doc
+}
+
+
+// ---------------------------------------------------------------- verdicts
+
+fn q(mut out: std.bytes.Bytes) {
+    out.push_byte(34)
+}
+
+fn append_id(mut out: std.bytes.Bytes, d: [u8], doc: Doc) {
+    if doc.id.present && doc.id.end >= doc.id.start && doc.id.end <= d.len() {
+        out.push_bytes(d[doc.id.start..doc.id.end])
+    } else {
+        out.push_bytes(b"null")
+    }
+}
+
+fn write_allow(mut out: std.bytes.Bytes, d: [u8], doc: Doc, method: [u8], spent: u64, calls: u64) {
+    out.push_byte(123)
+    q(mut out)
+    out.push_bytes(b"jsonrpc")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(b"2.0")
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"id")
+    q(mut out)
+    out.push_byte(58)
+    append_id(mut out, d, doc)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"result")
+    q(mut out)
+    out.push_byte(58)
+    out.push_byte(123)
+    q(mut out)
+    out.push_bytes(b"decision")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(b"allow")
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"reason")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(b"ok")
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"method")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(method)
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"spent")
+    q(mut out)
+    out.push_byte(58)
+    out.push_u64(spent)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"calls_in_window")
+    q(mut out)
+    out.push_byte(58)
+    out.push_u64(calls)
+    out.push_bytes(b"}}
+")
+}
+
+fn write_deny(mut out: std.bytes.Bytes, d: [u8], doc: Doc, code: i64, message: [u8], reason: [u8]) {
+    out.push_byte(123)
+    q(mut out)
+    out.push_bytes(b"jsonrpc")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(b"2.0")
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"id")
+    q(mut out)
+    out.push_byte(58)
+    append_id(mut out, d, doc)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"error")
+    q(mut out)
+    out.push_byte(58)
+    out.push_byte(123)
+    q(mut out)
+    out.push_bytes(b"code")
+    q(mut out)
+    out.push_byte(58)
+    out.push_i64(code)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"message")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(message)
+    q(mut out)
+    out.push_byte(44)
+    q(mut out)
+    out.push_bytes(b"data")
+    q(mut out)
+    out.push_byte(58)
+    out.push_byte(123)
+    q(mut out)
+    out.push_bytes(b"reason")
+    q(mut out)
+    out.push_byte(58)
+    q(mut out)
+    out.push_bytes(reason)
+    q(mut out)
+    out.push_bytes(b"}}}
+")
+}
+
+fn url_reason(code: u32) -> [u8] {
+    if code == 1 { return b"url_empty" }
+    if code == 2 { return b"url_too_long" }
+    if code == 3 { return b"url_bad_byte" }
+    if code == 4 { return b"url_scheme" }
+    if code == 5 { return b"url_userinfo" }
+    if code == 6 { return b"url_bad_authority" }
+    if code == 7 { return b"url_ip_literal" }
+    if code == 8 { return b"url_localhost" }
+    if code == 9 { return b"url_not_allowlisted" }
+    if code == 10 { return b"url_host_chars" }
+    b"url_denied"
+}
+
+fn path_reason(code: u32) -> [u8] {
+    if code == 1 { return b"path_empty" }
+    if code == 2 { return b"path_too_long" }
+    if code == 3 { return b"path_nul" }
+    if code == 4 { return b"path_control" }
+    if code == 5 { return b"path_backslash" }
+    if code == 6 { return b"path_not_absolute" }
+    if code == 7 { return b"path_dotdot" }
+    if code == 8 { return b"path_encoded" }
+    if code == 9 { return b"path_outside_root" }
+    b"path_denied"
+}
+
+fn method_name(d: [u8], doc: Doc) -> [u8] {
+    if span_eq_lit(d, doc.method, b"initialize") { return b"initialize" }
+    if span_eq_lit(d, doc.method, b"tools/list") { return b"tools/list" }
+    if span_eq_lit(d, doc.method, b"tools/call") { return b"tools/call" }
+    if span_eq_lit(d, doc.method, b"notifications/initialized") { return b"notifications/initialized" }
+    if span_eq_lit(d, doc.method, b"ping") { return b"ping" }
+    b"unknown"
+}
+
+fn is_unknown(m: [u8]) -> bool {
+    m.len() == 7 && lit_at(m, 0, b"unknown", false)
+}
+
+pub fn decide(d: [u8], mut session: Session, mut out: std.bytes.Bytes, mut scratch: [u8; 65536]) -> Session {
+    let doc = parse_frame(d, mut scratch)
+    if doc.status == 2 {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"too_deep")
+        return session
+    }
+    if doc.status == 3 {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"too_large")
+        return session
+    }
+    if doc.status == 4 {
+        write_deny(mut out, d, doc, -32700, b"parse error", b"too_many_keys")
+        return session
+    }
+    if doc.status != 0 {
+        write_deny(mut out, d, doc, -32700, b"parse error", b"malformed_json")
+        return session
+    }
+    if !doc.is_object {
+        write_deny(mut out, d, doc, -32600, b"invalid request", b"batch_or_non_object")
+        return session
+    }
+    if !doc.jsonrpc_present || !doc.jsonrpc_20 || !doc.method.present || doc.method.escaped {
+        write_deny(mut out, d, doc, -32600, b"invalid request", b"invalid_envelope")
+        return session
+    }
+    let method = method_name(d, doc)
+    if is_unknown(method) {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"method_not_allowed")
+        return session
+    }
+    if doc.secret {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"secret_egress")
+        return session
+    }
+    let is_call = span_eq_lit(d, doc.method, b"tools/call")
+    if !is_call {
+        write_allow(mut out, d, doc, method, session.spent, session.window_used)
+        return session
+    }
+    if doc.sensitive_escape {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"encoded_escape")
+        return session
+    }
+    if doc.url.present {
+        if doc.url.escaped || doc.url.end < doc.url.start {
+            write_deny(mut out, d, doc, -32001, b"policy deny", b"url_not_string")
+            return session
+        }
+        let uc = url_check(d[doc.url.start..doc.url.end])
+        if uc != 0 {
+            write_deny(mut out, d, doc, -32001, b"policy deny", url_reason(uc))
+            return session
+        }
+    }
+    if doc.path.present {
+        if doc.path.escaped || doc.path.end < doc.path.start {
+            write_deny(mut out, d, doc, -32001, b"policy deny", b"path_not_string")
+            return session
+        }
+        let pc = path_check(d[doc.path.start..doc.path.end])
+        if pc != 0 {
+            write_deny(mut out, d, doc, -32001, b"policy deny", path_reason(pc))
+            return session
+        }
+    }
+    if doc.cost_bad {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"bad_cost")
+        return session
+    }
+    let cost: u64 = 1
+    if doc.cost_present { cost = doc.cost }
+    if cost == 0 {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"zero_cost")
+        return session
+    }
+
+    let window_id = session.attempts / WINDOW_SPAN
+    if window_id != session.window_id {
+        session.window_id = window_id
+        session.window_used = 0
+    }
+    session.attempts += 1
+    if session.window_used >= RATE_LIMIT {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"rate_limit")
+        return session
+    }
+    session.window_used += 1
+
+    if session.spent > SPEND_CAP || cost > SPEND_CAP - session.spent {
+        write_deny(mut out, d, doc, -32001, b"policy deny", b"spend_cap")
+        return session
+    }
+    session.spent += cost
+    write_allow(mut out, d, doc, b"tools/call", session.spent, session.window_used)
+    session
+}
+
+fn trim_cr(line: [u8]) -> [u8] {
+    if line.len() > 0 && line[line.len() - 1] == 13 {
+        return line[..line.len() - 1]
+    }
+    line
+}
+
+fn is_blank(line: [u8]) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        if !is_ws(line[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pending = std.bytes.Bytes.new()
+    let scratch: [u8; 65536] = [0; 65536]
+    let session = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let chunk = std.bytes.Bytes.new()
+    let eof = false
+    while !eof {
+        chunk.clear()
+        let n = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => { return 2 } }
+        if n == 0 { eof = true } else { pending.push_bytes(chunk.view_of()) }
+        let data = pending.view_of()
+        let at: u64 = 0
+        while at < data.len() {
+            let start = at
+            let end = start
+            while end < data.len() && data[end] != 10 { end += 1 }
+            if end == data.len() && !eof { break }
+            let line = trim_cr(data[start..end])
+            if end < data.len() { at = end + 1 } else { at = data.len() }
+            if is_blank(line) { continue }
+            let out = std.bytes.Bytes.new()
+            if line.len() > MAX_LINE {
+                let doc = empty_doc()
+                write_deny(mut out, line, doc, -32001, b"policy deny", b"too_large")
+            } else {
+                session = decide(line, mut session, mut out, mut scratch)
+            }
+            std.sys.Stdio.write_out(out.view_of())?
+        }
+        if at > 0 { pending.consume(at) }
+    }
+    0
+}
+
+priv fn verdict_of(line: str, mut session: Session) -> str {
+    let scratch: [u8; 65536] = [0; 65536]
+    let out = std.bytes.Bytes.new()
+    let data = std.bytes.of_str(line)
+    let _ = decide(data, mut session, mut out, mut scratch)
+    try { out.to_str()? } catch { std.Malformed { .. } => "decode-failed" }
+}
+
+priv fn has(hay: str, needle: str) -> bool {
+    let h = std.bytes.of_str(hay)
+    let n = std.bytes.of_str(needle)
+    if n.len() == 0 || n.len() > h.len() { return false }
+    let i: u64 = 0
+    while i + n.len() <= h.len() {
+        if lit_at(h, i, n, false) { return true }
+        i += 1
+    }
+    false
+}
+
+test "url guard allows and denies" {
+    assert url_check(b"https://example.org/") == 0
+    assert url_check(b"http://example.org/") == 4
+    assert url_check(b"https://api.example.com@evil.example/") == 5
+    assert url_check(b"https://127.0.0.1/") == 7
+    assert url_check(b"https://169.254.169.254/") == 7
+    assert url_check(b"https://localhost/") == 8
+}
+
+test "path guard allows root and blocks traversal" {
+    assert path_check(b"/srv/agent/ok.txt") == 0
+    assert path_check(b"/srv/agent/../etc/passwd") == 7
+    assert path_check(b"/srv/agent/%2e%2e/x") == 8
+    assert path_check(b"/etc/passwd") == 9
+}
+
+test "secret boundary" {
+    assert scan_secret_n(b"task-list", 9) == false
+    assert scan_secret_n(b"sk-live", 7) == true
+    assert scan_secret_n(b"ghp_abc", 7) == true
+    assert scan_secret_n(b"AKIA123", 7) == true
+}
+
+test "initialize and tools list are allowed" {
+    let s = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let a = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", mut s)
+    assert has(a, "allow")
+    let b = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", mut s)
+    assert has(b, "tools/list")
+}
+
+test "tools call policy reasons" {
+    let s = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let ok = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"fetch\",\"arguments\":{\"url\":\"https://example.org/\"}}}", mut s)
+    assert has(ok, "allow")
+    let ip = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"url\":\"https://127.0.0.1/\"}}}", mut s)
+    assert has(ip, "url_ip_literal")
+    let trav = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"path\":\"/srv/agent/../x\"}}}", mut s)
+    assert has(trav, "path_dotdot")
+    let benign = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"note\":\"task-list\"}}}", mut s)
+    assert has(benign, "allow")
+    let secret = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"token\":\"sk-live123\"}}}", mut s)
+    assert has(secret, "secret_egress")
+}
+
+test "malformed and deep frames fail closed" {
+    let s = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let bad = verdict_of("{bad", mut s)
+    assert has(bad, "malformed_json")
+    let deep = verdict_of("[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]", mut s)
+    assert has(deep, "too_deep")
+}
+
+test "rate limit trips after eight calls in a window" {
+    let s = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let i: u64 = 0
+    while i < 8 {
+        let v = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", mut s)
+        assert has(v, "allow")
+        i += 1
+    }
+    let denied = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", mut s)
+    assert has(denied, "rate_limit")
+}
+
+test "spend cap denies the call that would exceed 100" {
+    let s = Session { spent: 0, attempts: 0, window_used: 0, window_id: 0 }
+    let a = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"cost\":60}}}", mut s)
+    assert has(a, "allow")
+    let b = verdict_of("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"arguments\":{\"cost\":60}}}", mut s)
+    assert has(b, "spend_cap")
+}
