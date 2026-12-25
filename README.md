@@ -52,6 +52,17 @@ python3 bin/blood-factory verify /tmp/my-cage
 make verify
 ```
 
+## Drop-In Installer (`install-blood`)
+
+Attach verified 0-import Wasm cages, native `ctypes` libraries, or the `caps: [.Stdio]` `mcp-firewall` sidecar to any existing repo — plus hot-path scanning, template scaffolding with differential parity tests, and universal coding-agent skill installation. See [docs/INSTALL-BLOOD.md](docs/INSTALL-BLOOD.md).
+
+```sh
+bin/install-blood detect ./my-app --json
+bin/install-blood attach ./my-app --mode wasm
+bin/install-blood verify-lock ./my-app
+bin/install-blood skills ./my-app --targets cursor,claude,codex,agents-md
+```
+
 ## Starter Templates
 
 | Template | Purpose | `emit` | `opt` | Declared `caps` |
