@@ -1,0 +1,7 @@
+Package {
+    name: "surge_rate_limiter"
+    version: "0.1.0"
+    src: "src"
+    entry: "surge_rate_limiter.main"
+    caps: [.Stdio]
+}

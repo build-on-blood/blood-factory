@@ -1,0 +1,104 @@
+namespace registry_row_validator
+
+// registry-row-validator: Validate registry rows (name,url,status) and report one verdict per row; a Python host shards rows across several checker processes and adds duplicate-name detection.
+//
+// Plain-name port of the Blood Grimoire "bloodworms" spell
+// (https://github.com/blood-grimoire/bloodworms), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn comma_count(s: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 44 { n = n + 1 }
+        i = i + 1
+    }
+    n
+}
+
+priv fn field_at(s: str, idx: u64) -> str {
+    // idx-th comma-separated field (0-based); caller guarantees the commas exist.
+    let start: u64 = 0
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 44 {
+            if seen == idx { return s[start..i].clone() }
+            seen = seen + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    s[start..s.len()].clone()
+}
+
+pub fn validate_row(row: str) -> str {
+    if comma_count(row) != 2 { return "fields" }
+    let name = field_at(row, 0)
+    let url = field_at(row, 1)
+    let status = field_at(row, 2)
+    if name.len() == 0 { return "empty_name" }
+    if !url.starts_with("https://") { return "scheme" }
+    if url.contains(" ") { return "space_in_url" }
+    if status != "verified" && status != "pending" && status != "flagged" { return "status" }
+    ""
+}
+
+pub fn run_shard(input: str) -> str {
+    let lines = input.lines()
+    let out = ""
+    let bad: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        if raw.len() > 0 {
+            let n = i + 1
+            let row = raw.clone()
+            let tab = raw.find("\t") ?? raw.len()
+            if tab < raw.len() {
+                n = std.text.parse_u64(raw[0..tab]) ?? (i + 1)
+                row = raw[tab + 1..raw.len()].clone()
+            }
+            let reason = validate_row(row)
+            if reason == "" {
+                out.push("ROW ${n} OK\n")
+            } else {
+                out.push("ROW ${n} BAD ${reason}\n")
+                bad = bad + 1
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = run_shard(input)
+        std.sys.Stdio.write_out(out)?
+        if out.contains(" BAD ") { 1 } else { 0 }
+    }
+}
+
+test "a clean row passes" {
+    assert validate_row("alpha,https://example.com/a,verified") == ""
+    assert validate_row("beta,https://example.com/b,pending") == ""
+    assert validate_row("gamma,https://example.com/c,flagged") == ""
+}
+
+test "each failure has its reason" {
+    assert validate_row("onlyone") == "fields"
+    assert validate_row("a,b,c,d") == "fields"
+    assert validate_row(",https://example.com,verified") == "empty_name"
+    assert validate_row("a,http://example.com,verified") == "scheme"
+    assert validate_row("a,https://exa mple.com,verified") == "space_in_url"
+    assert validate_row("a,https://example.com,unknown") == "status"
+}
+
+test "shard echoes host line numbers and counts verdicts" {
+    let out = run_shard("7\talpha,https://example.com,verified\n9\tbeta,http://nope,verified\n")
+    assert out.contains("ROW 7 OK")
+    assert out.contains("ROW 9 BAD scheme")
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "format_converter"
+    version: "0.1.0"
+    src: "src"
+    entry: "format_converter.main"
+    caps: [.Stdio]
+}

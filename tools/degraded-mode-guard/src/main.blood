@@ -1,0 +1,145 @@
+namespace degraded_mode_guard
+
+// degraded-mode-guard: Given health probes and declared fallbacks, decide full, degraded, or last-stand mode and print fallback, hold, or breach orders.
+//
+// Plain-name port of the Blood Grimoire "will-of-the-necropolis" spell
+// (https://github.com/blood-grimoire/will-of-the-necropolis), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+priv fn field_num(head: str, key: str) -> u64 {
+    let at = head.find(key) ?? head.len()
+    if at >= head.len() { return 0 }
+    let start = at + key.len()
+    let end = start
+    while end < head.len() && head.byte(end) >= 48 && head.byte(end) <= 57 {
+        end = end + 1
+    }
+    std.text.parse_u64(head[start..end]) ?? 0
+}
+
+priv fn first_word(line: str) -> str {
+    let sp = line.find(" ") ?? line.len()
+    line[0..sp].clone()
+}
+
+priv fn rest_after(line: str, words: u64) -> str {
+    let pos: u64 = 0
+    let w: u64 = 0
+    while w < words && pos < line.len() {
+        let sp = line[pos..line.len()].find(" ") ?? line.len() - pos
+        pos = pos + sp + 1
+        w = w + 1
+    }
+    if pos >= line.len() { "" } else { line[pos..line.len()].clone() }
+}
+
+pub fn run(input: str) -> str {
+    let lines = input.lines()
+    if lines.len() == 0 { return "GUARD bad header" }
+    let head_owned = lines[0].clone()
+    let head = head_owned.trim()
+    if !head.starts_with("guard:") { return "GUARD bad header" }
+    let parsed = field_num(head, "floor=")
+    let floor = if parsed == 0 { 35 } else { parsed }
+    let fb_names: Vec<str> = []
+    let fb_orders: Vec<str> = []
+    let probe_names: Vec<str> = []
+    let probe_ok: Vec<bool> = []
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let kw = first_word(line)
+        if kw == "fallback" {
+            fb_names.push(first_word(rest_after(line, 1)))
+            fb_orders.push(rest_after(line, 2))
+        } else if kw == "probe" {
+            let nm = rest_after(line, 1)
+            let verdict = rest_after(line, 2)
+            // nm may carry trailing words if malformed; take its first word
+            let sp = nm.find(" ") ?? nm.len()
+            probe_names.push(nm[0..sp].clone())
+            probe_ok.push(verdict == "ok")
+        }
+        i = i + 1
+    }
+    let total = probe_names.len()
+    if total == 0 { return "GUARD health=100 mode=full" }
+    let standing: u64 = 0
+    let j: u64 = 0
+    while j < total {
+        if probe_ok[j] { standing = standing + 1 }
+        j = j + 1
+    }
+    let health = standing * 100 / total
+    let mode = if health == 100 { "full" } else if health > floor { "degraded" } else { "last_stand" }
+    let out = "GUARD health=${health} mode=${mode}"
+    if mode == "full" { return out }
+    let breach = false
+    let k: u64 = 0
+    while k < total {
+        if !probe_ok[k] {
+            let f: u64 = 0
+            let found = false
+            while f < fb_names.len() {
+                if fb_names[f] == probe_names[k] { found = true }
+                f = f + 1
+            }
+            if found {
+                let g: u64 = 0
+                while g < fb_names.len() {
+                    if fb_names[g] == probe_names[k] {
+                        out.push("\nFALLBACK ${probe_names[k]} -> ${fb_orders[g]}")
+                    }
+                    g = g + 1
+                }
+            } else {
+                breach = true
+                out.push("\nBREACH ${probe_names[k]} no fallback declared")
+            }
+        } else if mode == "last_stand" {
+            out.push("\nHOLD ${probe_names[k]}")
+        }
+        k = k + 1
+    }
+    if breach { "${out}\nGUARD BROKEN" } else { "${out}\nGUARD HELD" }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let out = run(input)
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+        if out.contains("GUARD BROKEN") || out.starts_with("GUARD bad") { 1 } else { 0 }
+    }
+}
+
+test "all standing: full mode, no orders" {
+    let out = run("guard: floor=35\nprobe api ok\nprobe db ok\n")
+    assert out == "GUARD health=100 mode=full"
+}
+
+test "degraded: fallbacks for the fallen only" {
+    let inp = "guard: floor=35\nfallback db serve the cached snapshot\nprobe api ok\nprobe db fail\n"
+    let out = run(inp)
+    assert out.contains("GUARD health=50 mode=degraded")
+    assert out.contains("FALLBACK db -> serve the cached snapshot")
+    assert !out.contains("\nHOLD ")
+    assert out.contains("GUARD HELD")
+}
+
+test "last stand: at the floor, everything gets orders" {
+    let inp = "guard: floor=35\nfallback db cached\nfallback cache stale\nprobe api ok\nprobe db fail\nprobe cache fail\n"
+    let out = run(inp)
+    assert out.contains("GUARD health=33 mode=last_stand")
+    assert out.contains("HOLD api")
+    assert out.contains("FALLBACK db -> cached")
+    assert out.contains("GUARD HELD")
+}
+
+test "a fallen probe with no fallback breaks the guard" {
+    let out = run("guard: floor=35\nprobe api ok\nprobe db fail\n")
+    assert out.contains("BREACH db no fallback declared")
+    assert out.contains("GUARD BROKEN")
+}

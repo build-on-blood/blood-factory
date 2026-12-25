@@ -1,0 +1,97 @@
+namespace provenance_stamp
+
+// provenance-stamp: Append a provenance stamp (author label plus an FNV-1a 64 checksum) to a document, and check later whether the document still matches its stamp.
+//
+// Plain-name port of the Blood Grimoire "mark-of-blood" spell
+// (https://github.com/blood-grimoire/mark-of-blood), adapted with permission.
+// Upstream declares MIT in its blood-resource.json and ships an MIT LICENSE file. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+@overflow(wrap)
+pub fn fnv1a64(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    let i: u64 = 0
+    while i < s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 1099511628211
+        i = i + 1
+    }
+    h
+}
+
+pub fn stamp_line(handler: str, body: str) -> str {
+    "<!-- provenance-stamp v1 handler=$handler fnv1a64=${fnv1a64(body)} -->"
+}
+
+priv fn canonical(lines: Vec<str>, from: u64, to: u64) -> str {
+    if to <= from { "" } else {
+        let body = std.text.join(lines.slice(from, to), "\n").clone()
+        body.push("\n")
+        body
+    }
+}
+
+priv fn field(line: str, key: str) -> str {
+    let at = line.find(key) ?? line.len()
+    if at >= line.len() { "" } else {
+        let rest = line[at + key.len()..line.len()]
+        let end = rest.find(" ") ?? rest.len()
+        rest[0..end].clone()
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+        let lines = input.lines()
+        if lines.len() == 0 {
+            std.sys.Stdio.write_out("UNMARKED\n")?
+            2
+        } else if lines[0].starts_with("stamp:") {
+            let handler = lines[0][6..lines[0].len()].trim()
+            let body = canonical(lines, 1, lines.len())
+            let out = body.clone()
+            out.push(stamp_line(handler, body))
+            out.push("\n")
+            std.sys.Stdio.write_out(out)?
+            0
+        } else if lines[0] == "check" {
+            if lines.len() < 2 {
+                std.sys.Stdio.write_out("UNMARKED\n")?
+                2
+            } else {
+                let last = lines[lines.len() - 1]
+                if last.starts_with("<!-- provenance-stamp v1 ") {
+                    let handler = field(last, "handler=")
+                    let claimed = std.num.parse_u64(field(last, "fnv1a64=")) ?? 0
+                    let body = canonical(lines, 1, lines.len() - 1)
+                    let ok = claimed == fnv1a64(body) && handler.len() > 0
+                    std.sys.Stdio.write_out("MARKED handler=$handler digest_ok=$ok\n")?
+                    if ok { 0 } else { 1 }
+                } else {
+                    std.sys.Stdio.write_out("UNMARKED\n")?
+                    2
+                }
+            }
+        } else {
+            std.sys.Stdio.write_out("UNMARKED\n")?
+            2
+        }
+    }
+}
+
+test "fnv1a64 known vectors" {
+    assert fnv1a64("") == 14695981039346656037
+    assert fnv1a64("a") == 12638187200555641996
+    assert fnv1a64("hello\n") == 12230792304413059251
+}
+
+test "stamp line carries handler and digest" {
+    let m = stamp_line("alice", "hello\n")
+    assert m == "<!-- provenance-stamp v1 handler=alice fnv1a64=12230792304413059251 -->"
+}
+
+test "field extracts values from a stamp line" {
+    let m = stamp_line("alice", "hello\n")
+    assert field(m, "handler=") == "alice"
+    assert field(m, "fnv1a64=") == "12230792304413059251"
+}

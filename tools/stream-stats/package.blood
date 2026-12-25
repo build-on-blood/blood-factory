@@ -1,0 +1,8 @@
+Package {
+    name: "stream_stats"
+    version: "0.1.0"
+    src: "src"
+    entry: "stream_stats.main"
+    caps: [.Stdio]
+    ffi: Ffi { symbols: ["stream_stats_fold", "stream_stats_mix"] }
+}

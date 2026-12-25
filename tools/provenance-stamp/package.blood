@@ -1,0 +1,7 @@
+Package {
+    name: "provenance_stamp"
+    version: "0.1.0"
+    src: "src"
+    entry: "provenance_stamp.main"
+    caps: [.Stdio]
+}

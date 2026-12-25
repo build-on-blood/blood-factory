@@ -1,0 +1,7 @@
+Package {
+    name: "batch_line_transform"
+    version: "0.1.0"
+    src: "src"
+    entry: "batch_line_transform.main"
+    caps: [.Stdio]
+}

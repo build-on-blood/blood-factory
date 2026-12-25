@@ -1,0 +1,7 @@
+Package {
+    name: "degraded_mode_guard"
+    version: "0.1.0"
+    src: "src"
+    entry: "degraded_mode_guard.main"
+    caps: [.Stdio]
+}

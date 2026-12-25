@@ -1,0 +1,106 @@
+namespace paired_stream_diff
+
+// paired-stream-diff: Compare two paired integer columns line by line in one pass: equal/greater counts, total absolute divergence, per-column checksums, and a difference checksum that is zero for equal pairs.
+//
+// Plain-name port of the Blood Grimoire "heart-strike" spell
+// (https://github.com/blood-grimoire/heart-strike), adapted with permission.
+// Upstream declares MIT in its blood-resource.json. See tools/NOTICE.
+// Behavior is unchanged apart from plain protocol keywords and output labels.
+
+pub const FOLD_BASIS: u64 = 14695981039346656037
+pub const FOLD_PRIME: u64 = 1099511628211
+
+@overflow(wrap)
+pub fn fold64(acc: u64, x: u64) -> u64 {
+    (acc ^ x) * FOLD_PRIME
+}
+
+@overflow(wrap)
+pub fn mix64(x: u64) -> u64 {
+    let z = x
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+// The cleave of one pair: 0 when the pair agrees, loud when it parts.
+pub fn pair_diff_score(a: i64, b: i64) -> u64 {
+    mix64(a.to_u64()) ^ mix64(b.to_u64())
+}
+
+@overflow(wrap)
+pub fn gap64(a: i64, b: i64) -> u64 {
+    if a >= b { (a - b).to_u64() } else { (b - a).to_u64() }
+}
+
+@export("paired_diff_score")
+pub fn paired_diff_score(a: i64, b: i64) -> u64 {
+    pair_diff_score(a, b)
+}
+
+@export("paired_abs_gap")
+pub fn paired_abs_gap(a: i64, b: i64) -> u64 {
+    gap64(a, b)
+}
+
+@overflow(wrap)
+pub fn compare_pairs(input: str) -> str {
+    let lines = input.lines()
+    let pairs: u64 = 0
+    let equal: u64 = 0
+    let a_wins: u64 = 0
+    let b_wins: u64 = 0
+    let bad: u64 = 0
+    let divergence: u64 = 0
+    let ca = FOLD_BASIS
+    let cb = FOLD_BASIS
+    let cl = FOLD_BASIS
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 {
+            let comma = line.find(",") ?? line.len()
+            if comma >= line.len() {
+                bad = bad + 1
+            } else {
+                let a = std.text.parse_i64(line[0..comma].trim()) ?? 0
+                let b = std.text.parse_i64(line[comma + 1..line.len()].trim()) ?? 0
+                pairs = pairs + 1
+                if a == b { equal = equal + 1 }
+                if a > b { a_wins = a_wins + 1 }
+                if b > a { b_wins = b_wins + 1 }
+                divergence = divergence + gap64(a, b)
+                ca = fold64(ca, a.to_u64())
+                cb = fold64(cb, b.to_u64())
+                cl = fold64(cl, pair_diff_score(a, b))
+            }
+        }
+        i = i + 1
+    }
+    "PAIRS pairs=${pairs} equal=${equal} a_wins=${a_wins} b_wins=${b_wins} divergence=${divergence} bad=${bad} checksum_a=${ca} checksum_b=${cb} diff=${cl}"
+}
+test "equal pairs score zero, differing pairs do not" {
+    assert pair_diff_score(5, 5) == 0
+    assert pair_diff_score(5, 7) == 11822319689431554760
+    assert paired_diff_score(5, 5) == 0
+    assert gap64(-3, 10) == 13
+    assert paired_abs_gap(10, -3) == 13
+}
+
+test "one pass compares both columns" {
+    let out = compare_pairs("5,5\n-3,10\n7,2\n")
+    assert out.contains("pairs=3")
+    assert out.contains("equal=1")
+    assert out.contains("a_wins=1")
+    assert out.contains("b_wins=1")
+    assert out.contains("divergence=18")
+    assert out.contains("checksum_a=5906501593140827200")
+    assert out.contains("checksum_b=12546928610778550932")
+    assert out.contains("diff=12431072908907739727")
+}
+
+test "malformed lines are counted, never compared" {
+    let out = compare_pairs("1,2\nnocomma\n3,3\n")
+    assert out.contains("pairs=2")
+    assert out.contains("bad=1")
+}
