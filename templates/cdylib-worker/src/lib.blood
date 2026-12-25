@@ -1,0 +1,57 @@
+namespace cdylib_worker
+
+@overflow(wrap)
+@export("bf_fnv1a_hash")
+pub fn bf_fnv1a_hash(data: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        h = (h ^ data[i].to_u64()) * 1099511628211
+        i += 1
+    }
+    h
+}
+
+@overflow(wrap)
+@export("bf_risk_score")
+pub fn bf_risk_score(data: [u8]) -> u64 {
+    let score: u64 = 0
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        let b = data[i]
+        if b == 0 { score += 100 }
+        else if b == ';' || b == '|' || b == '`' || b == '$' { score += 10 }
+        else if b == '.' && i + 1 < n && data[i + 1] == '.' { score += 25 }
+        i += 1
+    }
+    score
+}
+
+@export("bf_dot_f32")
+pub fn bf_dot_f32(a: [f32], b: [f32]) -> f32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let acc: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        acc += a[i] * b[i]
+        i += 1
+    }
+    acc
+}
+
+@export("bf_safe_div")
+pub fn bf_safe_div(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+test "fnv1a empty matches offset basis" {
+    let empty: [u8] = []
+    assert bf_fnv1a_hash(empty) == 14695981039346656037
+}
+
+test "risk score detects traversal" {
+    let s: [u8] = [46, 46, 47]
+    assert bf_risk_score(s) == 25
+}

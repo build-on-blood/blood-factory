@@ -1,0 +1,146 @@
+namespace policy_cage
+
+@derive(std.Json)
+pub struct PolicyRequest {
+    id: u64
+    action: str
+    target: str
+    amount: u64
+}
+
+fn json_clean(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' || c == '\n' || c == '\r' || c < 32 || c >= 127 {
+            out.push("_")
+        } else {
+            let one = std.bytes.Bytes.new()
+            one.push_byte(c)
+            let ch = try { one.to_str()? } catch { _ => "_" }
+            out.push(ch)
+        }
+    }
+    out
+}
+
+fn has_ctrl(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 32 || c == 127 { return true }
+    }
+    false
+}
+
+fn verdict(id: u64, decision: str, action: str, reason: str) -> str {
+    "{\"id\":$id,\"decision\":\"$decision\",\"action\":\"${json_clean(action)}\",\"reason\":\"$reason\"}"
+}
+
+// Pure policy evaluator: zero effects, zero ambient IO.
+pub fn evaluate_line(line: str) -> str {
+    let req = try {
+        let r: PolicyRequest = std.json.decode(line)?
+        r
+    } catch {
+        _ => { return verdict(0, "DENY", "unknown", "malformed_json") }
+    }
+
+    let t = req.target
+    if has_ctrl(t) || has_ctrl(req.action) {
+        return verdict(req.id, "DENY", req.action, "control_char_rejected")
+    }
+
+    if req.action == "secret_read" {
+        return verdict(req.id, "DENY", req.action, "secret_access_forbidden")
+    }
+
+    if req.action == "read_file" {
+        if t.contains("..") {
+            return verdict(req.id, "DENY", req.action, "path_traversal")
+        }
+        if t.contains(".env") || t.contains(".ssh") || t.contains("passwd") || t.contains("/etc/") || t.contains("/proc/") {
+            return verdict(req.id, "DENY", req.action, "sensitive_path_denied")
+        }
+        if t.starts_with("/data/public/") && t.len() > 13 {
+            return verdict(req.id, "ALLOW", req.action, "allowlisted_public_read")
+        }
+        return verdict(req.id, "DENY", req.action, "outside_public_root")
+    }
+
+    if req.action == "transfer" {
+        if req.amount == 0 {
+            return verdict(req.id, "DENY", req.action, "zero_amount_denied")
+        }
+        if req.amount > 1000 {
+            return verdict(req.id, "DENY", req.action, "amount_exceeds_limit")
+        }
+        if t.starts_with("acct:") && t.len() > 5 && !t.contains(" ") {
+            return verdict(req.id, "ALLOW", req.action, "allowlisted_transfer")
+        }
+        return verdict(req.id, "DENY", req.action, "destination_not_allowlisted")
+    }
+
+    if req.action == "http_get" {
+        if t.contains("169.254.169.254") || t.contains("127.0.0.1") || t.contains("localhost") || t.contains("file://") {
+            return verdict(req.id, "DENY", req.action, "ssrf_target_denied")
+        }
+        if t.starts_with("https://api.example.invalid/") {
+            return verdict(req.id, "ALLOW", req.action, "allowlisted_endpoint")
+        }
+        return verdict(req.id, "DENY", req.action, "egress_host_denied")
+    }
+
+    verdict(req.id, "DENY", req.action, "action_not_allowlisted")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let read_ok = try {
+        while std.sys.Stdio.read_in(mut buf)? > 0 {}
+        true
+    } catch {
+        _ => false
+    }
+    if !read_ok { return 2 }
+
+    let text = try { buf.to_str()? } catch { _ => { return 3 } }
+    let out = ""
+    let allowed: u64 = 0
+    let denied: u64 = 0
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let res = evaluate_line(trimmed)
+        if res.contains("\"decision\":\"ALLOW\"") {
+            allowed += 1
+        } else {
+            denied += 1
+        }
+        out.push(res)
+        out.push("\n")
+    }
+    let _ = try std.sys.Stdio.write_out(out)
+    std.sys.Stdio.eprintln("policy_summary: allowed=$allowed denied=$denied")
+    0
+}
+
+test "allows valid public read" {
+    let r = evaluate_line("{\"id\":1,\"action\":\"read_file\",\"target\":\"/data/public/info.txt\",\"amount\":0}")
+    assert r.contains("\"decision\":\"ALLOW\"")
+}
+
+test "denies path traversal" {
+    let r = evaluate_line("{\"id\":2,\"action\":\"read_file\",\"target\":\"/data/public/../etc/passwd\",\"amount\":0}")
+    assert r.contains("\"decision\":\"DENY\"")
+    assert r.contains("path_traversal")
+}
+
+test "denies transfer over limit" {
+    let r = evaluate_line("{\"id\":3,\"action\":\"transfer\",\"target\":\"acct:ops\",\"amount\":5000}")
+    assert r.contains("amount_exceeds_limit")
+}
+
+test "denies malformed json" {
+    let r = evaluate_line("{not valid json")
+    assert r.contains("malformed_json")
+}

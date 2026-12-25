@@ -1,0 +1,8 @@
+// factory-caps: []
+// factory-expect-diag: service_wiring
+namespace policy_cage_pure_leak
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("unauthorized\n")
+    0
+}

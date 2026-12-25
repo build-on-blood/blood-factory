@@ -1,0 +1,39 @@
+# blood-factory
+
+> Spec-to-verified-Blood pipeline for Build on Blood. Motto: Blood in, Blood out.
+
+Repository: https://github.com/build-on-blood/blood-factory
+Upstream language: https://github.com/anomalyco/blood
+
+## What it does
+
+Turns a declarative capability spec into a compile-gated, byte-reproducible, tested Blood 0.0.22 artifact.
+
+1. Capability gate: package.blood caps must match allowed_effects, static scan blocks forbidden effects, and tests/leak_control*.blood must fail check with service_wiring.
+2. Reproducible dual build: two clean builds must produce the same SHA256, then dist/MANIFEST.sha256 and dist/build-receipt.json are written.
+3. Native and runtime verification: blood test plus tests/run_tests.py.
+
+## Commands
+
+- python3 bin/blood-factory templates
+- python3 bin/blood-factory init <template> <name> --out <dir>
+- python3 bin/blood-factory verify <dir>
+- make verify
+
+## Starter templates
+
+- policy-cage: pure policy evaluator, caps [.Stdio]
+- binary-validator: bounds-checked BFV1 frame validator, caps [.Stdio]
+- cdylib-worker: zero-capability C ABI library, caps []
+- sidecar-cli: low-RAM CLI worker, caps [.Stdio]
+
+## Docs
+
+- README.md
+- ARCHITECTURE.md
+- TOOLCHAIN.md
+- SECURITY.md
+- CONTRIBUTING.md
+- docs/GOOD-FIRST-ISSUES.md
+
+Evidence is labeled MEASURED (hardware, toolchain, repro command) or REPORTED (source URL). Do not commit secrets, personal paths, build caches, or compiled artifacts that .gitignore excludes.

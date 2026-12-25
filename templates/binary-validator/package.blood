@@ -1,0 +1,8 @@
+Package {
+    name: "binary_validator"
+    version: "0.1.0"
+    src: "src"
+    entry: "binary_validator.main"
+    caps: [.Stdio]
+    test_caps: []
+}

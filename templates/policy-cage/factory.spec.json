@@ -1,0 +1,25 @@
+{
+  "name": "policy-cage",
+  "template": "policy-cage",
+  "description": "Pure zero-IO policy evaluator with Stdio JSONL harness and compile-time leak controls.",
+  "blood_version": "0.0.22",
+  "allowed_effects": [
+    ".Stdio"
+  ],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "emit": "exe",
+  "opt": "s",
+  "reproducible": true
+}

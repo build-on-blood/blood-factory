@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "tool": "blood-factory 0.1.0",
+  "motto": "Blood in, Blood out.",
+  "name": "policy-cage",
+  "template": "policy-cage",
+  "package_name": "policy_cage",
+  "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "emit": "exe",
+  "opt": "s",
+  "allowed_effects": [
+    ".Stdio"
+  ],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "artifact": "policy_cage",
+  "header": null,
+  "size_bytes": 147824,
+  "sha256": "3bcea9f8fc645c7198ed32bdd5d4ca9e8c66004208ad0f3bd8453d54e0b96879",
+  "build2_sha256": "3bcea9f8fc645c7198ed32bdd5d4ca9e8c66004208ad0f3bd8453d54e0b96879",
+  "reproducible_required": true,
+  "reproducible_verified": true,
+  "build_1_ms": 580.3,
+  "build_2_ms": 581.48,
+  "built_at_utc": "2026-12-25T10:03:33Z"
+}
