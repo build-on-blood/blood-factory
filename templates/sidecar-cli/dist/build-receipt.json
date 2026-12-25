@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "tool": "blood-factory 0.1.0",
+  "motto": "Blood in, Blood out.",
+  "name": "sidecar-cli",
+  "template": "sidecar-cli",
+  "package_name": "sidecar_cli",
+  "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "emit": "exe",
+  "opt": "s",
+  "allowed_effects": [
+    ".Stdio"
+  ],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "artifact": "sidecar_cli",
+  "header": null,
+  "size_bytes": 140528,
+  "sha256": "a9df4c67f086e07a2a540ab51e120353dfd8515c2ba1e74315198c3041ee978a",
+  "build2_sha256": "a9df4c67f086e07a2a540ab51e120353dfd8515c2ba1e74315198c3041ee978a",
+  "reproducible_required": true,
+  "reproducible_verified": true,
+  "build_1_ms": 597.77,
+  "build_2_ms": 691.39,
+  "built_at_utc": "2026-12-25T10:03:39Z"
+}

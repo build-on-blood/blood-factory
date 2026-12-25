@@ -1,0 +1,7 @@
+// factory-expect-diag: service_wiring
+namespace binary_validator_leak
+
+pub fn main() -> u8 needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.read_text("/etc/hosts")
+    0
+}

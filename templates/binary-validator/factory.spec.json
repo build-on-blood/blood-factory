@@ -1,0 +1,25 @@
+{
+  "name": "binary-validator",
+  "template": "binary-validator",
+  "description": "Bounds-checked BFV1 binary frame validator (magic, version, length, FNV-1a checksum) with fuzz corpus.",
+  "blood_version": "0.0.22",
+  "allowed_effects": [
+    ".Stdio"
+  ],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "emit": "exe",
+  "opt": "s",
+  "reproducible": true
+}

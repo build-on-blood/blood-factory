@@ -1,0 +1,11 @@
+.blood/
+dist/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+*.a
+*.ll
+*.o
+.pytest_cache/
+.DS_Store

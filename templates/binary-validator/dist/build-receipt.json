@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "tool": "blood-factory 0.1.0",
+  "motto": "Blood in, Blood out.",
+  "name": "binary-validator",
+  "template": "binary-validator",
+  "package_name": "binary_validator",
+  "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "emit": "exe",
+  "opt": "s",
+  "allowed_effects": [
+    ".Stdio"
+  ],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "artifact": "binary_validator",
+  "header": null,
+  "size_bytes": 110448,
+  "sha256": "fd302010d20a598634189b7124ddfa488c513e4dbaa2ba08e6de7e4370362db2",
+  "build2_sha256": "fd302010d20a598634189b7124ddfa488c513e4dbaa2ba08e6de7e4370362db2",
+  "reproducible_required": true,
+  "reproducible_verified": true,
+  "build_1_ms": 439.93,
+  "build_2_ms": 529.22,
+  "built_at_utc": "2026-12-25T10:03:35Z"
+}

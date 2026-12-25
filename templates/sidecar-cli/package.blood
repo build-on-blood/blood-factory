@@ -1,0 +1,8 @@
+Package {
+    name: "sidecar_cli"
+    version: "0.1.0"
+    src: "src"
+    entry: "sidecar_cli.main"
+    caps: [.Stdio]
+    test_caps: []
+}

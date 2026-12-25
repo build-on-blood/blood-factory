@@ -1,0 +1,24 @@
+{
+  "name": "cdylib-worker",
+  "template": "cdylib-worker",
+  "description": "Zero-capability (caps: []) C-ABI shared library exporting fast Blood kernels with Python ctypes tests.",
+  "blood_version": "0.0.22",
+  "allowed_effects": [],
+  "forbidden_effects": [
+    ".Fs",
+    ".Net",
+    ".Env",
+    ".Process",
+    ".Db",
+    ".Random",
+    ".Clock",
+    ".Tty",
+    ".Scheduler",
+    ".Stdio",
+    "std.Unsafe",
+    "std.os.Libc"
+  ],
+  "emit": "cdylib",
+  "opt": "s",
+  "reproducible": true
+}

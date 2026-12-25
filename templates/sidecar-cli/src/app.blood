@@ -1,0 +1,115 @@
+namespace sidecar_cli
+
+@derive(std.Json)
+pub struct SidecarTask {
+    id: u64
+    kind: str
+    payload: str
+}
+
+// Explicit effect boundary: injectable services instead of ambient globals.
+service TaskClock {
+    fn tick() -> u64
+}
+
+service AuditSink {
+    fn record(line: str)
+}
+
+layer TaskClock.Deterministic: TaskClock {
+    fn tick() -> u64 { 1000 }
+}
+
+layer TaskClock.Fake: TaskClock {
+    fn tick() -> u64 { 42 }
+}
+
+layer AuditSink.Stdout: AuditSink needs { std.sys.Stdio } {
+    fn record(line: str) {
+        let _ = try std.sys.Stdio.write_out("$line\n")
+    }
+}
+
+layer AuditSink.Noop: AuditSink {
+    fn record(_line: str) {}
+}
+
+@overflow(wrap)
+fn fnv1a_str(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 1099511628211
+    }
+    h
+}
+
+pub fn process_task(line: str) -> str needs { TaskClock, AuditSink } {
+    let ts = TaskClock.tick()
+    let task = try {
+        let t: SidecarTask = std.json.decode(line)?
+        t
+    } catch {
+        _ => {
+            let err_row = "{\"id\":0,\"status\":\"DENY\",\"reason\":\"bad_json\",\"ts\":$ts}"
+            AuditSink.record(err_row)
+            return err_row
+        }
+    }
+
+    let lane = if task.kind == "health" {
+        "health"
+    } else if task.kind == "hash" {
+        "hash"
+    } else if task.kind == "audit" {
+        "audit"
+    } else {
+        "unknown"
+    }
+
+    let status = if lane == "unknown" { "DENY" } else { "ALLOW" }
+    let digest = fnv1a_str(task.payload)
+    let out = "{\"id\":${task.id},\"lane\":\"$lane\",\"status\":\"$status\",\"digest\":$digest,\"ts\":$ts}"
+    AuditSink.record(out)
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let read_ok = try {
+        while std.sys.Stdio.read_in(mut buf)? > 0 {}
+        true
+    } catch {
+        _ => false
+    }
+    if !read_ok { return 2 }
+    let text = try { buf.to_str()? } catch { _ => { return 3 } }
+
+    provide { TaskClock.Deterministic, AuditSink.Stdout } {
+        let count: u64 = 0
+        for line in text.split("\n") {
+            let tr = line.trim()
+            if tr.is_empty() { continue }
+            let _ = process_task(tr)
+            count += 1
+        }
+        std.sys.Stdio.eprintln("sidecar_summary: processed=$count")
+    }
+    0
+}
+
+test "deterministic provide fake services" {
+    provide { TaskClock.Fake, AuditSink.Noop } {
+        let out = process_task("{\"id\":7,\"kind\":\"hash\",\"payload\":\"hello\"}")
+        assert out.contains("\"lane\":\"hash\"")
+        assert out.contains("\"status\":\"ALLOW\"")
+        assert out.contains("\"ts\":42")
+    }
+}
+
+test "unknown lane denied under fake services" {
+    provide { TaskClock.Fake, AuditSink.Noop } {
+        let out = process_task("{\"id\":8,\"kind\":\"drop_db\",\"payload\":\"x\"}")
+        assert out.contains("\"status\":\"DENY\"")
+        assert out.contains("\"ts\":42")
+    }
+}

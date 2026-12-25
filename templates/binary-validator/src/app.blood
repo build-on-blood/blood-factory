@@ -1,0 +1,184 @@
+namespace binary_validator
+
+// Frame format: BFV1 (total = 16 + payload_len bytes)
+//   [0..4]   magic: "BFV1" (0x42, 0x46, 0x56, 0x31)
+//   [4]      version: 1
+//   [5]      flags: bit 0..3 allowed (upper bits reserved -> reject)
+//   [6..8]   payload_len: u16 little-endian (max 1024)
+//   [8..16]  fnv1a_64 checksum over header[0..8] + payload[0..payload_len]
+//   [16..]   payload bytes (no trailing garbage allowed)
+
+@derive(Copy, Eq)
+pub struct FrameErr {
+    pub code: u32
+    pub at: u64
+}
+
+@derive(Copy)
+pub struct FrameInfo {
+    pub version: u8
+    pub flags: u8
+    pub payload_len: u64
+    pub checksum: u64
+}
+
+fn read_u8(data: [u8], pos: u64) -> u8 fails { FrameErr } {
+    if pos >= data.len() { fail FrameErr { code: 1, at: pos } }
+    data[pos]
+}
+
+fn read_u16_le(data: [u8], pos: u64) -> u16 fails { FrameErr } {
+    if pos > data.len() || data.len() - pos < 2 { fail FrameErr { code: 1, at: pos } }
+    data[pos].to_u16() | (data[pos + 1].to_u16() << 8)
+}
+
+fn read_u64_le(data: [u8], pos: u64) -> u64 fails { FrameErr } {
+    if pos > data.len() || data.len() - pos < 8 { fail FrameErr { code: 1, at: pos } }
+    let lo: u64 = data[pos].to_u64()
+        | (data[pos + 1].to_u64() << 8)
+        | (data[pos + 2].to_u64() << 16)
+        | (data[pos + 3].to_u64() << 24)
+    let hi: u64 = data[pos + 4].to_u64()
+        | (data[pos + 5].to_u64() << 8)
+        | (data[pos + 6].to_u64() << 16)
+        | (data[pos + 7].to_u64() << 24)
+    lo | (hi << 32)
+}
+
+@overflow(wrap)
+fn fnv1a_step(h: u64, b: u8) -> u64 {
+    (h ^ b.to_u64()) * 1099511628211
+}
+
+fn compute_checksum(data: [u8], payload_len: u64) -> u64 {
+    let h: u64 = 14695981039346656037
+    let i: u64 = 0
+    while i < 8 {
+        h = fnv1a_step(h, data[i])
+        i += 1
+    }
+    let j: u64 = 0
+    while j < payload_len {
+        h = fnv1a_step(h, data[16 + j])
+        j += 1
+    }
+    h
+}
+
+pub fn validate_frame(data: [u8]) -> FrameInfo fails { FrameErr } {
+    if data.len() < 16 { fail FrameErr { code: 1, at: data.len() } }
+
+    let m0 = read_u8(data, 0)?
+    let m1 = read_u8(data, 1)?
+    let m2 = read_u8(data, 2)?
+    let m3 = read_u8(data, 3)?
+    if m0 != 0x42 || m1 != 0x46 || m2 != 0x56 || m3 != 0x31 {
+        fail FrameErr { code: 2, at: 0 }
+    }
+
+    let version = read_u8(data, 4)?
+    if version != 1 { fail FrameErr { code: 3, at: 4 } }
+
+    let flags = read_u8(data, 5)?
+    if (flags & 0xF0) != 0 { fail FrameErr { code: 4, at: 5 } }
+
+    let payload_len = read_u16_le(data, 6)?.to_u64()
+    if payload_len > 1024 { fail FrameErr { code: 5, at: 6 } }
+
+    let expected_total = 16 + payload_len
+    if data.len() < expected_total { fail FrameErr { code: 6, at: data.len() } }
+    if data.len() > expected_total { fail FrameErr { code: 7, at: expected_total } }
+
+    let claimed = read_u64_le(data, 8)?
+    let actual = compute_checksum(data, payload_len)
+    if claimed != actual { fail FrameErr { code: 8, at: 8 } }
+
+    FrameInfo { version, flags, payload_len, checksum: actual }
+}
+
+fn hex_nibble(b: u8) -> u8 fails { FrameErr } {
+    if b >= 48 && b <= 57 { b - 48 }
+    else if b >= 65 && b <= 70 { b - 55 }
+    else if b >= 97 && b <= 102 { b - 87 }
+    else { fail FrameErr { code: 9, at: 0 } }
+}
+
+fn decode_hex(line: str) -> Vec<u8> fails { FrameErr } {
+    let n = line.len()
+    if (n % 2) != 0 { fail FrameErr { code: 9, at: n } }
+    let out = Vec.with_capacity<u8>(n / 2)
+    let i: u64 = 0
+    while i < n {
+        let hi = hex_nibble(line.byte(i))?
+        let lo = hex_nibble(line.byte(i + 1))?
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+fn validate_hex_line(line: str) -> str {
+    let raw = try {
+        decode_hex(line)?
+    } catch {
+        FrameErr { code, at } => { return "{\"status\":\"REJECT\",\"code\":$code,\"at\":$at}" }
+    }
+    try {
+        let info = validate_frame(raw)?
+        "{\"status\":\"VALID\",\"version\":${info.version},\"flags\":${info.flags},\"payload_len\":${info.payload_len},\"checksum\":${info.checksum}}"
+    } catch {
+        FrameErr { code, at } => { "{\"status\":\"REJECT\",\"code\":$code,\"at\":$at}" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let read_ok = try {
+        while std.sys.Stdio.read_in(mut buf)? > 0 {}
+        true
+    } catch {
+        _ => false
+    }
+    if !read_ok { return 2 }
+    let text = try { buf.to_str()? } catch { _ => { return 3 } }
+    let out = ""
+    let valid_count: u64 = 0
+    let reject_count: u64 = 0
+    for line in text.split("\n") {
+        let tr = line.trim()
+        if tr.is_empty() { continue }
+        let res = validate_hex_line(tr)
+        if res.contains("\"status\":\"VALID\"") { valid_count += 1 } else { reject_count += 1 }
+        out.push(res)
+        out.push("\n")
+    }
+    let _ = try std.sys.Stdio.write_out(out)
+    std.sys.Stdio.eprintln("validator_summary: valid=$valid_count rejected=$reject_count")
+    0
+}
+
+test "rejects short frame" {
+    let res = validate_hex_line("42465631")
+    assert res.contains("\"code\":1")
+}
+
+test "rejects bad magic" {
+    let res = validate_hex_line("00000000010000000000000000000000")
+    assert res.contains("\"code\":2")
+}
+
+test "rejects reserved flags" {
+    let res = validate_hex_line("4246563101f000000000000000000000")
+    assert res.contains("\"code\":4")
+}
+
+test "rejects empty frame bytes" {
+    let empty: [u8] = []
+    let caught = try {
+        let _ = validate_frame(empty)?
+        0u32
+    } catch {
+        FrameErr { code, at: _ } => code
+    }
+    assert caught == 1
+}

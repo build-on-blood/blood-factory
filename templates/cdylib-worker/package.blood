@@ -1,0 +1,7 @@
+Package {
+    name: "cdylib_worker"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    ffi: Ffi { symbols: ["bf_fnv1a_hash", "bf_risk_score", "bf_dot_f32", "bf_safe_div"] }
+}

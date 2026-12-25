@@ -1,0 +1,7 @@
+// factory-expect-diag: service_wiring
+namespace cdylib_worker_leak
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net } {
+    let _ = std.sys.Env.var("API_KEY")
+    0
+}

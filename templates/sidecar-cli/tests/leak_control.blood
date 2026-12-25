@@ -1,0 +1,7 @@
+// factory-expect-diag: service_wiring
+namespace sidecar_cli_leak
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Env } {
+    let _ = std.sys.Env.var("SECRET_TOKEN")
+    0
+}
