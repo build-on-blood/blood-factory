@@ -2,7 +2,7 @@
   "name": "binary-validator",
   "template": "binary-validator",
   "description": "Bounds-checked BFV1 binary frame validator (magic, version, length, FNV-1a checksum) with fuzz corpus.",
-  "blood_version": "0.0.22",
+  "blood_version": "0.0.23",
   "allowed_effects": [
     ".Stdio"
   ],

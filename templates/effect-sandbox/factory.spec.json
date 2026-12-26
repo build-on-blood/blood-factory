@@ -2,7 +2,7 @@
   "name": "effect-sandbox",
   "template": "effect-sandbox",
   "description": "Zero-capability (caps: []) algebraic effect-handler (provide { ... }) deterministic sandbox template with replay and fault-injection tests.",
-  "blood_version": "0.0.22",
+  "blood_version": "0.0.23",
   "allowed_effects": [],
   "forbidden_effects": [
     ".Fs",

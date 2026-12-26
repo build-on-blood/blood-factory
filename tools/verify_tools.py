@@ -31,7 +31,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-BLOOD = os.environ.get("BLOOD_BIN") or shutil.which("blood") or str(Path.home() / ".blood/toolchains/v0.0.22/blood")
+BLOOD = os.environ.get("BLOOD_BIN") or shutil.which("blood") or str(Path.home() / ".blood/toolchains/v0.0.23/blood")
 
 TOOLS = [
     "provenance-stamp", "secret-scanner", "registry-row-validator", "stream-stats",

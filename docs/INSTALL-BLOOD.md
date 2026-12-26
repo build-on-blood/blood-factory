@@ -4,7 +4,7 @@
 
 `bin/install-blood` is a zero-dependency Python 3.10+ CLI (also available via `blood-factory detect|attach|convert|install-skills|verify-lock`). Every command supports `--json` and `--dry-run`.
 
-Default target compiler: **Blood `0.0.22`** (`#22a8a91f`, store vintage `#97d9c993`). All bundled cages and `mcp-firewall` also verify cleanly on Blood `0.0.23` (`#304e45c1`).
+Default target compiler: **Blood `0.0.23`** (`#304e45c1`, store vintage `#ce5d0f30`). All bundled cages and `mcp-firewall` verify cleanly on Blood `0.0.23`.
 
 ## Quickstart: Node.js / TypeScript (Zero Blood Compiler Required)
 

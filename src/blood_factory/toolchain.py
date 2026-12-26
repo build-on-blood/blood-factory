@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 
-DEFAULT_BLOOD_VERSION = "0.0.22"
+DEFAULT_BLOOD_VERSION = "0.0.23"
 
 
 class ToolchainError(RuntimeError):

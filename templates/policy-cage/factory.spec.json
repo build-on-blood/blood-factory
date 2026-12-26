@@ -2,7 +2,7 @@
   "name": "policy-cage",
   "template": "policy-cage",
   "description": "Pure zero-IO policy evaluator with Stdio JSONL harness and compile-time leak controls.",
-  "blood_version": "0.0.22",
+  "blood_version": "0.0.23",
   "allowed_effects": [
     ".Stdio"
   ],

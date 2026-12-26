@@ -1140,7 +1140,7 @@ def _agents_md_block() -> str:
         AGENTS_BEGIN,
         "## Build on Blood (BoB) Integration",
         "",
-        "This repository uses Blood (`0.0.22` default) for capability-gated, reproducible guards and hot-path modules.",
+        "This repository uses Blood (`0.0.23` default) for capability-gated, reproducible guards and hot-path modules.",
         "",
         "- Verify lockfile integrity before trusting Blood artifacts: `install-blood verify-lock .`",
         "- Detect runtime / hot paths: `install-blood detect . --json` and `install-blood convert . --scan-only --json`",

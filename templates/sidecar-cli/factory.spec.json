@@ -2,7 +2,7 @@
   "name": "sidecar-cli",
   "template": "sidecar-cli",
   "description": "Minimal --opt s sidecar CLI with explicit needs { ... } effect injection and deterministic provide fake tests.",
-  "blood_version": "0.0.22",
+  "blood_version": "0.0.23",
   "allowed_effects": [
     ".Stdio"
   ],
