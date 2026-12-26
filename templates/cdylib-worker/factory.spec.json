@@ -2,7 +2,7 @@
   "name": "cdylib-worker",
   "template": "cdylib-worker",
   "description": "Zero-capability (caps: []) C-ABI shared library exporting fast Blood kernels with Python ctypes tests.",
-  "blood_version": "0.0.22",
+  "blood_version": "0.0.23",
   "allowed_effects": [],
   "forbidden_effects": [
     ".Fs",

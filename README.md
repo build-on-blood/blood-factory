@@ -36,7 +36,7 @@ factory.spec.json + package.blood + src/*.blood
 
 ## 2-Minute Quickstart
 
-Requires Blood `0.0.22`, Clang 16+, and Python 3.10+ (zero external Python packages). See [TOOLCHAIN.md](TOOLCHAIN.md).
+Requires Blood `0.0.23`, Clang 16+, and Python 3.10+ (zero external Python packages). See [TOOLCHAIN.md](TOOLCHAIN.md).
 
 ```sh
 # List starter templates and capability envelopes
@@ -89,7 +89,7 @@ CLI unit tests (`python3 -m unittest discover -s tests -v`): **5/5 PASS** (`4.18
 ## Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — pipeline design, package layout, `factory.spec.json` schema
-- [TOOLCHAIN.md](TOOLCHAIN.md) — pinned Blood `0.0.22`, compiler resolution, build notes
+- [TOOLCHAIN.md](TOOLCHAIN.md) — pinned Blood `0.0.23`, compiler resolution, build notes
 - [SECURITY.md](SECURITY.md) — threat model and honest boundaries
 - [CONTRIBUTING.md](CONTRIBUTING.md) — local setup, template checklist, PR guide
 - [docs/GOOD-FIRST-ISSUES.md](docs/GOOD-FIRST-ISSUES.md) — six starter contributor tasks

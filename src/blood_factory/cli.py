@@ -124,7 +124,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     # Stage 3: native Blood tests (if present)
     if _has_blood_tests(project_dir):
-        blood_bin = resolve_blood_bin(str(data.get("blood_version", "0.0.22").split()[1] if " " in str(data.get("blood_version", "")) else "0.0.22"))
+        blood_bin = resolve_blood_bin(str(data.get("blood_version", "0.0.23").split()[1] if " " in str(data.get("blood_version", "")) else "0.0.23"))
         tproc = subprocess.run(
             [str(blood_bin), "test"],
             cwd=project_dir,

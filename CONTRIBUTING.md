@@ -4,7 +4,7 @@ Thank you for helping build a clean, neutral, open-source ecosystem for Blood.
 
 ## Local Setup
 
-1. Install Blood `0.0.22`, Clang 16+, and Python 3.10+ (see [TOOLCHAIN.md](TOOLCHAIN.md)).
+1. Install Blood `0.0.23`, Clang 16+, and Python 3.10+ (see [TOOLCHAIN.md](TOOLCHAIN.md)).
 2. Verify everything passes from a clean state:
 
 ```sh
