@@ -7,7 +7,7 @@ Upstream language: https://github.com/anomalyco/blood
 
 ## What it does
 
-Turns a declarative capability spec into a compile-gated, byte-reproducible, tested Blood 0.0.22 artifact.
+Turns a declarative capability spec into a compile-gated, byte-reproducible, tested Blood 0.0.23 artifact.
 
 1. Capability gate: package.blood caps must match allowed_effects, static scan blocks forbidden effects, and tests/leak_control*.blood must fail check with service_wiring.
 2. Reproducible dual build: two clean builds must produce the same SHA256, then dist/MANIFEST.sha256 and dist/build-receipt.json are written.
